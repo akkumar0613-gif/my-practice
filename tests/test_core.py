@@ -1,0 +1,246 @@
+"""Unit tests for pure helpers in Reel Maker (no server / ffmpeg needed).
+
+Run:  cd ~/projects/reel-maker && python3 -m unittest discover -s tests -v
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import app  # noqa: E402
+
+
+class UploadHelperTests(unittest.TestCase):
+    def test_allowed_file(self):
+        self.assertTrue(app.allowed_file("clip.mp4"))
+        self.assertTrue(app.allowed_file("clip.MOV"))
+        self.assertTrue(app.allowed_file("clip.webm"))
+        self.assertFalse(app.allowed_file("clip.exe"))
+        self.assertFalse(app.allowed_file("noextension"))
+
+    def test_safe_upload_filename_strips_traversal(self):
+        self.assertEqual(app.safe_upload_filename("../../etc/passwd"), "etc_passwd.mp4")
+        self.assertEqual(app.safe_upload_filename("a/b/c.MOV"), "a_b_c.mov")
+        self.assertEqual(app.safe_upload_filename(".hidden.mp4"), "hidden.mp4")
+
+    def test_safe_upload_filename_forces_allowed_extension(self):
+        self.assertEqual(app.safe_upload_filename("evil.exe"), "evil.mp4")
+        self.assertEqual(app.safe_upload_filename("noext"), "noext.mp4")
+
+    def test_safe_upload_filename_handles_spaces_and_unicode(self):
+        self.assertEqual(app.safe_upload_filename("my video (1).mp4"), "my_video_1.mp4")
+        # Non-ASCII stem is dropped by secure_filename, but extension stays valid.
+        self.assertTrue(app.allowed_file(app.safe_upload_filename("पॉडकास्ट.mp4")))
+
+    def test_empty_name(self):
+        self.assertEqual(app.safe_upload_filename(""), "video.mp4")
+
+
+class UrlSafetyTests(unittest.TestCase):
+    def test_public_https_urls_allowed(self):
+        for url in (
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/4Vz6L8B73i4",
+            "http://example.com/video.mp4",
+        ):
+            ok, msg = app.is_safe_public_url(url)
+            self.assertTrue(ok, f"{url} -> {msg}")
+
+    def test_rejects_non_http_and_empty(self):
+        for url in ("", None, "ftp://example.com/a.mp4", "file:///etc/passwd",
+                    "javascript:alert(1)", "https://example.com/" + "a" * 2100):
+            ok, _ = app.is_safe_public_url(url)
+            self.assertFalse(ok, f"should reject {url!r}")
+
+    def test_rejects_local_and_private_hosts(self):
+        for url in (
+            "http://localhost:8000/",
+            "http://localhost.localdomain/x",
+            "http://printer.local/x",
+            "http://127.0.0.1/x",
+            "http://10.0.0.5/x",
+            "http://192.168.1.10/x",
+            "http://172.16.0.1/x",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/x",
+        ):
+            ok, _ = app.is_safe_public_url(url)
+            self.assertFalse(ok, f"should reject {url!r}")
+
+    def test_rejects_missing_host(self):
+        ok, _ = app.is_safe_public_url("https:///path")
+        self.assertFalse(ok)
+
+
+class TimeInputTests(unittest.TestCase):
+    def test_plain_minutes(self):
+        self.assertEqual(app.parse_time_input("29"), 1740.0)
+        self.assertEqual(app.parse_time_input("32"), 1920.0)
+        self.assertEqual(app.parse_time_input("29.5"), 1770.0)
+        self.assertEqual(app.parse_time_input("0.25"), 15.0)
+        self.assertEqual(app.parse_time_input(" 30 "), 1800.0)
+
+    def test_suffixes_and_comma_decimal(self):
+        self.assertEqual(app.parse_time_input("29m"), 1740.0)
+        self.assertEqual(app.parse_time_input("29 min"), 1740.0)
+        self.assertEqual(app.parse_time_input("29 minutes"), 1740.0)
+        self.assertEqual(app.parse_time_input("29,5"), 1770.0)
+
+    def test_clock_formats(self):
+        self.assertEqual(app.parse_time_input("29:30"), 1770.0)
+        self.assertEqual(app.parse_time_input("1:02:03"), 3723.0)
+        self.assertEqual(app.parse_time_input("0:05"), 5.0)
+
+    def test_invalid_inputs(self):
+        for raw in (None, "", "   ", "abc", "-5", "1:2:3:4", "29:75", "1:75:00", "nan", "inf"):
+            self.assertIsNone(app.parse_time_input(raw), f"should reject {raw!r}")
+
+    def test_zero_is_valid(self):
+        self.assertEqual(app.parse_time_input("0"), 0.0)
+        self.assertEqual(app.parse_time_input("0:00"), 0.0)
+
+
+class RangeClipTests(unittest.TestCase):
+    def test_exact_minute_range(self):
+        self.assertEqual(
+            app.build_range_clips(1740, 1920, 60),
+            [(1740.0, 60.0), (1800.0, 60.0), (1860.0, 60.0)],
+        )
+
+    def test_smaller_clip_gives_more_reels(self):
+        clips = app.build_range_clips(1740, 1920, 30)
+        self.assertEqual(len(clips), 6)
+        self.assertTrue(all(abs(d - 30.0) < 0.01 for _, d in clips))
+        self.assertAlmostEqual(sum(d for _, d in clips), 180.0, delta=0.05)
+
+    def test_uneven_split_distributes_evenly(self):
+        clips = app.build_range_clips(1740, 1920, 45)
+        self.assertEqual(len(clips), 4)
+        self.assertTrue(all(abs(d - 45.0) < 0.05 for _, d in clips))
+
+    def test_tail_is_merged_not_leftover(self):
+        clips = app.build_range_clips(1740, 1910, 60)  # 170s -> 3 x 56.67s
+        self.assertEqual(len(clips), 3)
+        self.assertAlmostEqual(sum(d for _, d in clips), 170.0, delta=0.05)
+
+    def test_max_120s_clip(self):
+        clips = app.build_range_clips(0, 300, 999)
+        self.assertEqual(len(clips), 3)
+        self.assertTrue(all(d <= 120.0 for _, d in clips))
+
+    def test_min_8s_clip(self):
+        clips = app.build_range_clips(0, 40, 1)  # clamped to 8s -> 5 reels
+        self.assertEqual(len(clips), 5)
+
+    def test_too_many_clips_rejected(self):
+        with self.assertRaises(Exception) as cm:
+            app.build_range_clips(0, 500, 30)
+        self.assertIn("bahut lambi", str(cm.exception))
+
+    def test_too_short_range_rejected(self):
+        with self.assertRaises(Exception) as cm:
+            app.build_range_clips(10, 10.5, 30)
+        self.assertIn("kam se kam", str(cm.exception))
+
+    def test_clips_are_consecutive_and_cover_range(self):
+        clips = app.build_range_clips(15, 65, 30)
+        self.assertEqual(clips[0][0], 15.0)
+        for (s1, d1), (s2, _) in zip(clips, clips[1:]):
+            self.assertAlmostEqual(s1 + d1, s2, delta=0.02)
+        last_start, last_dur = clips[-1]
+        self.assertAlmostEqual(last_start + last_dur, 65.0, delta=0.05)
+
+
+class TitleAndFilterTests(unittest.TestCase):
+    def test_wrap_title_empty(self):
+        self.assertEqual(app.wrap_title(""), "")
+        self.assertEqual(app.wrap_title("   "), "")
+
+    def test_wrap_title_short(self):
+        self.assertEqual(app.wrap_title("Exam Cut Test"), "Exam Cut Test")
+
+    def test_wrap_title_hindi_short(self):
+        t = "पॉडकास्ट हाइलाइट Shorts #1"
+        self.assertEqual(app.wrap_title(t), t)
+
+    def test_wrap_title_max_three_lines(self):
+        out = app.wrap_title("word " * 30)
+        lines = out.split("\n")
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(len(line) <= 28 for line in lines))
+        self.assertTrue(lines[-1].endswith("…"))
+
+    def test_wrap_title_max_length(self):
+        out = app.wrap_title("x" * 200, width=200, max_lines=1)
+        self.assertLessEqual(len(out.rstrip("…")), app.MAX_TITLE_LEN + 1)
+
+    def test_escape_filter_path(self):
+        self.assertEqual(
+            app.escape_filter_path("/a b/x:y'z,w\\v"),
+            "/a b/x\\:y\\'z\\,w\\\\v",
+        )
+
+    def test_drawtext_and_watermark_filters(self):
+        font = app.pick_font()
+        self.assertIsNotNone(font)
+        self.assertTrue(os.path.isfile(font))
+        title_f = app.build_drawtext_filter("/tmp/t.txt")
+        wm_f = app.build_watermark_filter("/tmp/w.txt")
+        self.assertIn("drawtext=", title_f)
+        self.assertIn("textfile=", title_f)
+        self.assertIn("fontfile=", title_f)
+        self.assertIn("x=(w-text_w)/2", title_f)
+        self.assertIn("x=40:y=56", wm_f)
+        self.assertIn("fontfile=", wm_f)
+
+    def test_pick_font_prefers_bundled_hind(self):
+        regular = app.pick_font(bold=False)
+        medium = app.pick_font(bold=True)
+        self.assertEqual(os.path.basename(regular), "Hind-Regular.ttf")
+        self.assertEqual(os.path.basename(medium), "Hind-Medium.ttf")
+
+
+class HighlightPickerTests(unittest.TestCase):
+    def test_empty_energies_falls_back_evenly(self):
+        clips = app.find_highlights([], 0.5, 100, 30, 3)
+        self.assertEqual(len(clips), 3)
+
+    def test_zero_energy_falls_back(self):
+        clips = app.find_highlights([0.0] * 200, 0.5, 100, 30, 2)
+        self.assertEqual(len(clips), 2)
+
+    def test_silent_audio_fallback_is_evenly_spaced(self):
+        self.assertEqual(
+            app._evenly_spaced_clips(100, 30, 3),
+            [(0.0, 30), (35.0, 30), (70.0, 30)],
+        )
+        self.assertEqual(app._evenly_spaced_clips(10, 30, 3), [(0.0, 10)])
+
+    def test_picks_loud_sections_over_silence(self):
+        energies = [0.01] * 20 + [1.0] * 20 + [0.01] * 20 + [0.8] * 20 + [0.01] * 20
+        clips = app.find_highlights(energies, 0.5, 50, 8, 2)
+        self.assertEqual(len(clips), 2)
+        # Around 10s (loud) and around 30s (second loud), not in silence.
+        self.assertTrue(any(7 <= s <= 12 for s, _ in clips), clips)
+        self.assertTrue(any(27 <= s <= 32 for s, _ in clips), clips)
+        # Non-overlapping
+        (s1, d1), (s2, d2) = sorted(clips)
+        self.assertLessEqual(s1 + d1, s2)
+
+    def test_short_video_single_clip(self):
+        clips = app.find_highlights([0.5] * 10, 0.5, 5, 30, 3)
+        self.assertEqual(clips, [(0.0, 5.0)])
+
+
+class LimitConstantsTests(unittest.TestCase):
+    def test_limits_present(self):
+        self.assertEqual(app.MAX_RANGE_CLIPS, 12)
+        self.assertEqual(app.MAX_SINGLE_SEC, 120)
+        self.assertEqual(app.MAX_CLIPS, 5)
+        self.assertEqual(app.MAX_TITLE_LEN, 80)
+        self.assertEqual(app.MAX_FILE_SIZE_MB, 500)
+
+
+if __name__ == "__main__":
+    unittest.main()

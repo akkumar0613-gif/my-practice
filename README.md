@@ -1,0 +1,238 @@
+# 🎬 Reel Maker
+
+Local **Flask + FFmpeg** web app jo YouTube podcasts, documentaries ya apni videos se
+**9:16 vertical shorts/reels (1080×1920)** banata hai. Phone ke browser se chalta hai
+(`http://127.0.0.1:8000`) aur saare reels locally save/download hote hain.
+
+> ⚠️ **Copyright:** Sirf apni ya authorized content use karein. Dusron ka copyrighted
+> podcast/documentary bina permission download karke reel banana illegal ho sakta hai.
+> Highlights/loudness analysis sirf ek automatic estimate hai — hamesha shorts check karke use karein.
+
+---
+
+## ✨ Features
+
+| Feature | Details |
+|---|---|
+| ✂️ **Auto Shorts** | Video download karke audio energy (loudness + dynamics − silence) se top highlights dhoondhta hai. 1–5 shorts, har ek 15 / 30 / 45 / 60 sec. Pehle/last intro-outro margin skip hota hai; boundaries pause frames par snap hoti hain. Audio na ho to evenly spaced clips. |
+| 🎬 **Single Reel** | Video ke kisi bhi `start_time` (seconds) se, manual `duration` (5–120 sec; khali = max 120 sec) tak ek reel. |
+| ⏱️ **Time Range** | Start se End ke beech ka content cut karo — jaise Start `29`, End `32` → 29:00–32:00 minute ka range. Length 30/60/90/120 sec chuno; range ko barabar reels mein baant deta hai (max 12 reels). |
+| 🏷️ **Watermark** | Optional handle/text (max 40 chars) har short ke top-left corner par chip ke roop mein. |
+| 📝 **Title overlay** | Optional title (max 80 chars) bottom-center box mein, 3 lines tak automatic wrap (28 chars/line) — **Hindi + English dono**. |
+| 🌫️ **Blur ya Crop** | On: blurred background + centered video. Off: center 9:16 crop. |
+| 🔗 **Link ya File** | YouTube/social link (yt-dlp) ya direct video link, ya file upload (MP4, MOV, MATROSKA, AVI, WEBM, M4V, FLV, WMV — max 500 MB). |
+| 📁 **Gallery** | Search, sort (newest/oldest/largest/smallest), preview, share, delete, clear all, stats (count + MB). |
+| ☑️ **Multi-select ZIP** | Gallery mein Select mode → reels choose karo → **ZIP Download**. Har job ke saare shorts ka ZIP bhi available. |
+| 🕒 **Recent Shorts** | Home page par latest shorts preview + download. |
+| 💾 **Persistent state** | Jobs `jobs.json` mein (max 100, 7 din), reels metadata `reels_meta.json` mein. Page refresh par active job auto-resume. |
+| 🛡️ **Safety** | Safe filename, path-traversal guards, URL scheme/private-host checks, 500 MB limit, atomic writes, custom 404/413/500 pages, Hindi-friendly error messages. |
+
+**Output format:** MP4, H.264 (`libx264`, veryfast, CRF 24, yuv420p) + AAC 128 kbps, `+faststart`, exactly **1080×1920**.
+
+---
+
+## 🧱 Tech Stack
+
+- **Backend:** Python 3.14, Flask 3.1 (Werkzeug built-in)
+- **Video:** FFmpeg + FFprobe (H.264/AAC, `drawtext`, `crop`, `gblur`, `overlay`, `tpad`-free atomic temp output)
+- **Downloader:** yt-dlp 2026.12.12 + **Node.js** as JS runtime for YouTube
+- **Frontend:** Vanilla HTML/CSS/JS (no build step) — dark glassmorphism UI, custom modal + toast
+- **Fonts:** Bundled [Hind](https://fonts.google.com/specimen/Hind) Regular & Medium (Latin + Devanagari, SIL OFL 1.1 — `static/fonts/OFL.txt`)
+
+---
+
+## 📂 Project Structure
+
+```
+reel-maker/
+├── app.py                  # Flask backend: routes, jobs, download, FFmpeg, audio analysis
+├── run.sh                  # start | stop | restart | status | logs helper
+├── requirements.txt        # pip dependencies
+├── README.md               # ye file
+├── AGENTS.md               # AI agents ke liye working guide + memory
+├── templates/
+│   ├── index.html          # upload/link form, modes, recent shorts
+│   ├── gallery.html        # gallery with search/sort/select/share/delete
+│   └── error.html          # custom 404/413/500 page
+├── static/
+│   ├── css/style.css       # premium dark theme + responsive + selection UI
+│   ├── js/app.js           # form logic, mode switching, range preview, polling
+│   ├── js/gallery.js       # search/sort/share/delete/clear-all/multi-select ZIP
+│   └── fonts/              # Hind-Regular.ttf, Hind-Medium.ttf, OFL.txt
+├── tests/
+│   └── test_core.py        # unit tests for pure helpers (unittest)
+├── uploads/                # temp input videos (gitignored, auto-cleaned)
+├── reels/                  # generated reels (gitignored)
+├── jobs.json               # runtime job state (gitignored)
+├── reels_meta.json         # runtime reel metadata (gitignored)
+├── server.log              # server log (gitignored)
+└── .server.pid             # PID from run.sh (gitignored)
+```
+
+---
+
+## 🚀 Setup & Run
+
+### Requirements
+- `python3` + `pip3` (Flask, yt-dlp installed via `requirements.txt`)
+- `ffmpeg` + `ffprobe` on `PATH` (tested with FFmpeg 9.1)
+- `node` on `PATH` (yt-dlp YouTube JS runtime; iske bina YouTube format extraction fail ho sakta hai)
+- `curl` (optional, `run.sh status` ke liye)
+
+### Install
+```bash
+cd ~/projects/reel-maker
+pip3 install -r requirements.txt
+```
+
+### Start / Stop / Restart
+```bash
+./run.sh start      # background mein start (setsid nohup) + health check
+./run.sh status     # PID + /health JSON
+./run.sh restart    # code change ke baad (debug=False, isliye manual restart zaroori)
+./run.sh stop       # sirf is project ke app.py process band karta hai
+./run.sh logs       # server.log ke last 60 lines
+```
+
+Phir browser kholo: **http://127.0.0.1:8000** (Gallery: `/gallery`, Health: `/health`)
+
+> **Zaroori:** `app.py` `debug=False, threaded=True` se chalta hai. Debug reloader on hone par
+> har edit par server restart hota hai aur in-memory job state kho jaati hai (running job "error" ban jaata hai).
+
+> **Kabhi `pkill -f app.py` mat karna** — command line khud match ho jaati hai aur shell kill ho sakta hai. `./run.sh stop/restart` use karo.
+
+---
+
+## ⏱️ Time Range Input Formats
+
+| Input | Meaning |
+|---|---|
+| `29` aur `32` | 29:00 min se 32:00 min (plain number = **minutes**) |
+| `29.5` aur `32.5` | decimal minutes (29 min 30 sec → 32 min 30 sec) |
+| `29:30` aur `33:45` | `mm:ss` format |
+| `1:02:03` aur `1:05:00` | `hh:mm:ss` format |
+| `29 min` / `29m` | suffix allowed |
+
+**Examples:**
+- Start `29`, End `32`, length `60 sec` → range 180s → **3 reels × 60s** (29:00–30:00, 30:00–31:00, 31:00–32:00)
+- Start `29`, End `32`, length `30 sec` → **6 reels × 30s**
+- Start `0:15`, End `1:05` (50s), length `30 sec` → **2 reels × 25s** (barabar split, koi chhota tail nahi)
+
+**Rules:** End > Start; range ≥ 1 second; max 12 reels/job; End video ki length se aage ho to video ke end tak clip; Start video length se aage ho to error.
+
+---
+
+## 🔌 Routes / API
+
+| Method | Route | Description |
+|---|---|---|
+| GET | `/` | Home: form + recent shorts + gallery count |
+| POST | `/upload` | FormData/JSON → new job (`job_id`). Fields: `mode` (`auto`/`single`/`range`), `video` file ya `video_url`, `title`, `watermark`, `add_blur`, `num_clips`+`clip_len` (auto), `start_time`+`duration` (single), `range_start`+`range_end`+`clip_len` (range) |
+| GET | `/job/<job_id>` | JSON job state: `status` (`queued`/`processing`/`done`/`error`), `progress`, `message`, `reels[]` (`file`, `title`, `url`, `download_url`, `start`, `duration`, `index`) |
+| GET | `/job/<job_id>/zip` | Job ke saare reels ka ZIP |
+| POST | `/zip-selected` | JSON `{"files": ["a.mp4", ...]}` → selected reels ka ZIP (invalid names ignore/reject) |
+| GET | `/gallery` | Gallery page |
+| GET | `/preview/<filename>` | Inline video streaming for `<video>` preview |
+| GET | `/reels/<filename>` | Force download attachment |
+| POST | `/delete/<filename>` | Delete one reel (`X-Requested-With: fetch` → JSON, warna redirect `/gallery`) |
+| POST | `/delete-all` | Delete all reels |
+| GET | `/health` | `{status, uptime_sec, ffmpeg, ffprobe, yt_dlp, font, reels, max_file_mb}` |
+
+**Limits:** `MAX_FILE_SIZE_MB=500`, `MAX_SINGLE_SEC=120`, auto `MAX_CLIPS=5`, `MAX_CLIP_SEC=90`,
+range `MAX_RANGE_CLIPS=12`, `MAX_TITLE_LEN=80`, watermark 40 chars, `MAX_JOBS_KEEP=100`, job age 7 days.
+
+---
+
+## ⚙️ How It Works (Short)
+
+1. **Source:** File upload → `uploads/<job_id>_<safe_name>`; URL → `download_from_url()` via yt-dlp (format `bv*[height<=480][ext=mp4]+ba[ext=m4a]/...`, `merge_output_format=mp4`, `js_runtimes={'node': {}}`, `noplaylist`), fallback direct `.mp4` etc. via urllib.
+2. **Mode logic (`run_job`):**
+   - `auto`: `analyze_audio_energy()` FFmpeg se mono 8 kHz PCM pipe karke 0.5s frames ka RMS nikaalta hai → `find_highlights()` log-energy mean + 0.6·std − 2·silence score se non-overlapping windows chunta hai → pause frames par boundary snap.
+   - `single`: `start_time` + `duration` → ek clip.
+   - `range`: `parse_time_input()` → `build_range_clips()` → equal consecutive clips.
+3. **Render (`run_ffmpeg_reel`):** `-ss start -i input -t duration` + filter (`blur` ya `crop` → `scale=1080:1920`) + optional title drawtext + optional watermark drawtext → temp `.tmp.mp4` → atomic `os.replace`.
+4. **State:** `JOBS` dict + `JOBS_LOCK`; `save_jobs()` atomic JSON write. Restart par queued/processing jobs `error` mark hote hain ("Server restart hone se job ruk gaya").
+5. **Cleanup:** input source `finally` mein delete; yt-dlp ke intermediate files bhi; output `.tmp.mp4` failure par delete.
+
+### Fonts / Text Rendering
+- Pehle `MiSansDevanagariVF.ttf` use hota tha jismein **Latin glyphs nahi** thay → `@Handle` / English titles boxes (tofu) ban jaate thay.
+- Ab **bundled Hind fonts** (`static/fonts/Hind-Medium.ttf` title ke liye, `Hind-Regular.ttf` watermark ke liye) use hote hain jo Latin + Devanagari dono cover karte hain.
+- Text temp file mein likh kar `drawtext=textfile=...:expansion=none` se render hota hai (escaping safe).
+- `pick_font()` local fonts missing hone par system `MiSansDevanagariVF.ttf` / `DejaVuSans.ttf` par fallback karta hai.
+
+---
+
+## 🧪 Testing
+
+```bash
+cd ~/projects/reel-maker
+python3 -m unittest discover -s tests -v   # pure helper unit tests
+python3 -m py_compile app.py
+node --check static/js/app.js
+node --check static/js/gallery.js
+```
+
+**Manual E2E smoke (synthetic video):**
+```bash
+ffmpeg -y -f lavfi -i testsrc=duration=110:size=640x360:rate=24 \
+  -f lavfi -i "sine=frequency=440:duration=110,volume='if(between(t,10,25),1.0,0.05)':eval=frame" \
+  -c:v libx264 -preset ultrafast -c:a aac -shortest tiny_range.mp4
+
+# Upload via curl (form fields):
+curl -s -F "video=@tiny_range.mp4" -F "mode=range" -F "range_start=0:15" -F "range_end=1:05" \
+  -F "clip_len=30" -F "title=Exam Cut Test" -F "watermark=@ReelMakerTest" \
+  http://127.0.0.1:8000/upload
+# → job_id milta hai; GET /job/<id> se status dekho; outputs reels/<id>_cut1.mp4 ...
+# Test ke baad reels delete karo (POST /delete/<file>) aur temp files hatao.
+```
+
+**Verified test cases (Dec 2026):**
+- YouTube 2h55m podcast → 3 auto shorts (1080×1920, ~31s each) + ZIP download ✅
+- Auto mode synthetic: 2 clips, Hindi title `पॉडकास्ट हाइलाइट #1` + watermark `@ReelMakerTest` ✅
+- Single mode: `start_time=20, duration=6`, crop (no blur) → 6.0s reel ✅
+- Range mode: `0:15 → 1:05` / clip 30s → 2 × 25s; `0.25 → 0.75` min / clip 60s → 1 × 30s ✅
+- Error paths: start > video length, end ≤ start, invalid format, >12 range clips → clean Hinglish errors ✅
+- ZIP selected: valid 3 files → ZIP; `../app.py`, missing, empty → 400/404 ✅
+
+---
+
+## 🩺 Troubleshooting
+
+| Problem | Reason / Fix |
+|---|---|
+| `Requested format is not available` | yt-dlp selector `best[height<=720][ext=mp4]` YouTube par fail hota hai (DASH streams separate). Code `bv*+ba` use karta hai; `js_runtimes={'node': {}}` zaroori hai — Node installed hona chahiye. |
+| `--download-sections` se HTTP 403 | googlevideo ffmpeg range requests block karta hai → isliye pehle full 480p download hota hai, phir local cut (bade podcast mein data/time lagta hai). |
+| Text boxes (□□□) dikh rahe hain | Bundled Hind fonts missing/hard refresh nahi hua. `static/fonts/Hind-*.ttf` check karo; `pick_font()` health se `font: true` verify karo. |
+| Frontend purana dikh raha hai | Browser cache — hard refresh karo (purani JS/CSS cache hoti hai). |
+| Job "expire ho gaya" / 404 | Debug reloader restart, server restart, ya 7 din purana job. Naya job banao; `debug=False` rakho. |
+| Server band ho gaya | `./run.sh start` (ya `./run.sh status` → logs dekho). |
+| Bade video par time zyada | 1080×1920 re-encode mobile CPU par ~30–60s per 30s clip leta hai; normal hai. |
+
+---
+
+## 🔒 Security / Deployment Notes
+
+- Abhi ye **local-only** app hai (`0.0.0.0:8000`, koi auth nahi). Internet par expose karne se pehle auth, HTTPS, rate limiting, CSRF, aur hostname DNS-resolution SSRF check add karna zaroori hai.
+- URL validation: sirf `http/https`, localhost/`.local`/private IP literals reject; hostname jo private IP par resolve ho sakta hai wo abhi block nahi hota (public deployment se pehle fix karein).
+- `SECRET_KEY` env se aata hai warna random generate hota hai (restart par session reset — app mein sessions use nahi hote).
+- Uploads safe filename + allowed extension ke saath save hote hain; preview/download/delete routes `os.path.basename` + extension whitelist se validate karte hain.
+
+---
+
+## 🗺️ Ideas / Roadmap
+
+- Auto subtitles/captions (Whisper ya YouTube captions) aur auto hashtags
+- Background music / logo image watermark
+- Per-clip progress + cancel job button
+- Multiple jobs queue / priority + worker
+- Public deployment (auth + rate limit + SSRF hardening)
+- Batch URL input, playlist support
+- Custom aspect ratio / 60fps output
+
+---
+
+## 🔗 Links
+
+- **GitHub:** https://github.com/akkumar0613-gif/my-practice (branch `main`)
+- **Local:** `~/projects/reel-maker` → http://127.0.0.1:8000
+- **Font license:** `static/fonts/OFL.txt` (Hind — Indian Type Foundry, SIL Open Font License 1.1)

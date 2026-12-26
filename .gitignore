@@ -5,4 +5,5 @@ __pycache__/
 *.pyc
 jobs.json
 reels_meta.json
+.server.pid
 *.tmp
