@@ -6,4 +6,5 @@ __pycache__/
 jobs.json
 reels_meta.json
 .server.pid
+.analysis/
 *.tmp
