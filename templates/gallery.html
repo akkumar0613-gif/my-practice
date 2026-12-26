@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Reel Gallery | Reel Maker</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+
+<nav class="navbar">
+  <div class="logo">🎬 Reel Maker</div>
+  <a href="/" class="nav-link">⬅️ Wapas</a>
+</nav>
+
+<main class="container">
+  <h1>📁 Processed Reels</h1>
+  <p class="subtitle">Sabhi banaye hue reels yahan save rahenge.</p>
+
+  {% if reels %}
+    <div class="gallery-grid" id="galleryGrid">
+      {% for reel in reels %}
+      <div class="gallery-item">
+        <video class="reel-preview" src="{{ reel.url }}" preload="metadata" muted></video>
+        <div class="reel-info">
+          <div class="reel-name">{{ reel.name }}</div>
+          <div class="reel-meta">{{ reel.size_mb }} MB &bull; {{ reel.created }}</div>
+        </div>
+        <div class="reel-actions">
+          <a href="{{ reel.url }}" download class="btn btn-sm btn-outline">⬇️ Download</a>
+          <form action="/delete/{{ reel.name }}" method="POST" style="display:inline;" onsubmit="return confirm('Ye reel delete karna hai?')">
+            <button type="submit" class="btn btn-sm btn-danger">🗑️ Delete</button>
+          </form>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <p>Abhi koi reel nahi hai. Pehle <a href="/">video upload</a> karein.</p>
+    </div>
+  {% endif %}
+</main>
+
+</body>
+</html>

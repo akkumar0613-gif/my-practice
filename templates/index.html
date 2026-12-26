@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Reel Maker | Podcast & Documentary to Reel/Short</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+
+<nav class="navbar">
+  <div class="logo">🎬 Reel Maker</div>
+  <a href="/gallery" class="nav-link">📁 Gallery</a>
+</nav>
+
+<main class="container">
+  <h1>Video se Reel/Short Banayein</h1>
+  <p class="subtitle">Podcast ya documentary ko vertical reel (9:16) mein badlein — blur background, title overlay aur download ke saath.</p>
+
+  <div class="card upload-card">
+    <h2>1️⃣ Video Upload Karein</h2>
+    <form id="uploadForm" enctype="multipart/form-data">
+      <div class="form-group">
+        <label>Video File (mp4, mov, mkv, avi...)</label>
+        <input type="file" name="video" id="videoFile" accept="video/*" required>
+      </div>
+
+      <div class="form-group">
+        <label>Title / Caption (reel par dikhega)</label>
+        <input type="text" name="title" id="title" placeholder="Mera Reel Title" maxlength="80">
+      </div>
+
+      <div class="form-group">
+        <label>Duration (second mein, khali rakhen toh poora video)</label>
+        <input type="number" name="duration" id="duration" placeholder="60" min="5" max="120">
+        <small class="hint">Max 120 sec (reel ke liye ideal)</small>
+      </div>
+
+      <div class="form-group checkbox-group">
+        <label>
+          <input type="checkbox" name="add_blur" id="add_blur" checked> Blur background (9:16 fit)
+        </label>
+      </div>
+
+      <button type="submit" id="submitBtn" class="btn btn-primary">🚀 Reel Banaye</button>
+    </form>
+
+    <div id="resultArea" class="hidden mt-3"></div>
+  </div>
+
+  <div class="card info-card">
+    <h2>ℹ️ Kaise Kaam Karta Hai</h2>
+    <ul>
+      <li>Apni podcast/documentary video upload karein.</li>
+      <li>System usse vertical 9:16 reel mein convert karega (blur background ke saath).</li>
+      <li>Title overlay aur duration set kar sakte hain.</li>
+      <li>Process hone ke baad processed reel download karein ya gallery mein dekhein.</li>
+    </ul>
+    <p class="warning"><strong>Note:</strong> Sirf apni ya authorized content upload karein. Copyrighted content download karke reel banana illegal ho sakta hai.</p>
+  </div>
+
+</main>
+
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
