@@ -4,6 +4,7 @@ import subprocess
 import threading
 import time
 import json
+import re
 import math
 import array
 import sys
@@ -41,6 +42,7 @@ MAX_SINGLE_SEC = 120  # max reel length in single mode
 MAX_CLIPS = 5
 MIN_CLIP_SEC = 8
 MAX_CLIP_SEC = 90
+MAX_RANGE_CLIPS = 12
 MAX_TITLE_LEN = 80
 MAX_JOBS_KEEP = 100
 MAX_JOB_AGE_SEC = 7 * 24 * 3600
@@ -273,6 +275,57 @@ def escape_filter_path(path):
         .replace("'", "\\'")
         .replace(",", "\\,")
     )
+
+
+def parse_time_input(raw):
+    """Parse a user time input into seconds.
+    Accepts plain minutes ('29', '29.5', '29 min'), 'mm:ss' (29:30) or 'hh:mm:ss'.
+    Returns float seconds, or None if the format is invalid.
+    """
+    if raw is None:
+        return None
+    s = str(raw).strip().lower().replace(",", ".")
+    if not s:
+        return None
+    s = re.sub(r"\s*(minutes?|mins?|mint|m)$", "", s).strip()
+    try:
+        if ":" in s:
+            parts = s.split(":")
+            if len(parts) not in (2, 3):
+                return None
+            nums = [float(p) for p in parts]
+            if any(not math.isfinite(n) or n < 0 for n in nums):
+                return None
+            if any(n >= 60 for n in nums[1:]):
+                return None
+            if len(parts) == 2:
+                return nums[0] * 60 + nums[1]
+            return nums[0] * 3600 + nums[1] * 60 + nums[2]
+        mins = float(s)
+    except ValueError:
+        return None
+    if not math.isfinite(mins) or mins < 0:
+        return None
+    return mins * 60
+
+
+def build_range_clips(range_start, range_end, clip_len):
+    """Split [range_start, range_end] seconds into equal consecutive clips.
+    Each clip <= clip_len (and <= 120s); a short tail is merged by distributing
+    duration evenly so the whole range is covered without tiny leftover clips.
+    """
+    span = range_end - range_start
+    if span < 1.0:
+        raise Exception("Range kam se kam 1 second ki honi chahiye.")
+    clip_len = max(8.0, min(120.0, float(clip_len)))
+    count = max(1, int(math.ceil(span / clip_len)))
+    if count > MAX_RANGE_CLIPS:
+        raise Exception(
+            f"Ye range bahut lambi hai — max {MAX_RANGE_CLIPS} reels ban sakte hain. "
+            "Range chhota karo ya lambi clip length chuno."
+        )
+    per = span / count
+    return [(round(range_start + i * per, 2), round(per, 2)) for i in range(count)]
 
 
 def wrap_title(title, width=28, max_lines=3):
@@ -654,8 +707,9 @@ def _ext_from_url(url):
 # ------------------- Main job processing -------------------
 
 def run_job(job_id, source_path, source_title, mode, title, duration_str,
-            start_time_str, clip_len_str, num_clips_str, add_blur, watermark=""):
-    """Process a downloaded/uploaded video into one reel or auto highlights."""
+            start_time_str, clip_len_str, num_clips_str, add_blur, watermark="",
+            range_start_str="", range_end_str=""):
+    """Process a downloaded/uploaded video into reels (auto, single, or time range)."""
     try:
         update_job(job_id, status="processing", progress=15,
                    message="Video analyze ho raha hai...")
@@ -681,6 +735,25 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
                        message="Highlights dhoondhe ja rahe hain (audio analysis)...")
             energies, frame_sec = analyze_audio_energy(source_path)
             clips = find_highlights(energies, frame_sec, total_duration, clip_len, num_clips)
+        elif mode == "range":
+            range_start = parse_time_input(range_start_str)
+            range_end = parse_time_input(range_end_str)
+            if range_start is None or range_end is None:
+                raise Exception(
+                    "Time range format galat hai — minute (29) ya mm:ss (29:30) mein likho."
+                )
+            if range_end <= range_start:
+                raise Exception("End time, Start time se bada hona chahiye.")
+            if range_start >= total_duration - 0.5:
+                raise Exception(
+                    f"Start time video ki length ({int(total_duration)}s) se aage hai."
+                )
+            range_end = min(range_end, total_duration)
+            try:
+                range_clip_len = float(clip_len_str)
+            except (TypeError, ValueError):
+                range_clip_len = 60.0
+            clips = build_range_clips(range_start, range_end, range_clip_len)
         else:
             try:
                 start_val = float(start_time_str) if start_time_str else 0.0
@@ -706,14 +779,20 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
 
         total_clips = len(clips)
         reels = []
+        kind = "Cut" if mode == "range" else "Short"
         for idx, (start, dur) in enumerate(clips):
             progress = 30 + int(65 * idx / max(1, total_clips))
             update_job(
                 job_id, progress=progress,
-                message=f"Short {idx + 1}/{total_clips} ban raha hai (ffmpeg)..."
+                message=f"{kind} {idx + 1}/{total_clips} ban raha hai (ffmpeg)..."
                 if total_clips > 1 else "Reel ban raha hai (ffmpeg)..."
             )
-            out_name = f"{job_id}_short{idx + 1}.mp4" if mode == "auto" else f"{job_id}_reel.mp4"
+            if mode == "auto":
+                out_name = f"{job_id}_short{idx + 1}.mp4"
+            elif mode == "range":
+                out_name = f"{job_id}_cut{idx + 1}.mp4"
+            else:
+                out_name = f"{job_id}_reel.mp4"
             out_path = os.path.join(REEL_FOLDER, out_name)
 
             clip_title = overlay_title
@@ -747,7 +826,13 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
         if not reels:
             raise Exception("Koi reel generate nahi hui")
 
-        done_msg = f"{len(reels)} shorts taiyar hain!" if len(reels) > 1 else "Reel taiyar hai!"
+        if len(reels) > 1:
+            if mode == "range":
+                done_msg = f"{len(reels)} cut reels taiyar hain!"
+            else:
+                done_msg = f"{len(reels)} shorts taiyar hain!"
+        else:
+            done_msg = "Reel taiyar hai!"
         update_job(
             job_id, status="done", progress=100, message=done_msg,
             reels=reels, output_file=reels[0]["file"],
@@ -763,7 +848,8 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
             pass
 
 
-def start_url_job(job_id, url, mode, title, duration, start_time, clip_len, num_clips, add_blur, watermark=""):
+def start_url_job(job_id, url, mode, title, duration, start_time, clip_len, num_clips, add_blur, watermark="",
+                  range_start="", range_end=""):
     base = os.path.join(UPLOAD_FOLDER, f"{job_id}_src")
     source_path = None
     try:
@@ -773,7 +859,8 @@ def start_url_job(job_id, url, mode, title, duration, start_time, clip_len, num_
         update_job(job_id, progress=15,
                    message="Download complete! Ab process ho raha hai...")
         run_job(job_id, source_path, video_title, mode, title, duration,
-                start_time, clip_len, num_clips, add_blur, watermark)
+                start_time, clip_len, num_clips, add_blur, watermark,
+                range_start, range_end)
     except Exception as e:
         update_job(job_id, status="error", message=str(e), error=str(e))
     finally:
@@ -789,6 +876,9 @@ def _fallback_display_name(fname):
         return f"Short #{parts[1]} ({parts[0][:6]})"
     if stem.endswith("_reel"):
         return f"Reel ({stem[:-5][:6]})"
+    if "_cut" in stem:
+        parts = stem.split("_cut", 1)
+        return f"Cut #{parts[1]} ({parts[0][:6]})"
     return stem
 
 
@@ -950,13 +1040,15 @@ def upload():
     url = (request.form.get("video_url") or payload.get("video_url") or "").strip()
 
     mode = (request.form.get("mode") or payload.get("mode") or "auto").strip()
-    if mode not in ("single", "auto"):
+    if mode not in ("single", "auto", "range"):
         mode = "auto"
     title = " ".join((request.form.get("title") or payload.get("title") or "").split())[:MAX_TITLE_LEN]
     duration = (request.form.get("duration") or payload.get("duration") or "").strip()
     start_time = (request.form.get("start_time") or payload.get("start_time") or "0").strip()
     clip_len = (request.form.get("clip_len") or payload.get("clip_len") or "30").strip()
     num_clips = (request.form.get("num_clips") or payload.get("num_clips") or "3").strip()
+    range_start = (request.form.get("range_start") or payload.get("range_start") or "").strip()
+    range_end = (request.form.get("range_end") or payload.get("range_end") or "").strip()
     watermark = " ".join((request.form.get("watermark") or payload.get("watermark") or "").split())[:40]
     add_blur = (request.form.get("add_blur") if "add_blur" in request.form else payload.get("add_blur", "true"))
     add_blur = str(add_blur).lower() in ("true", "1", "on", "yes")
@@ -987,7 +1079,8 @@ def upload():
         t = threading.Thread(
             target=run_job,
             args=(job_id, input_path, "", mode, title, duration,
-                  start_time, clip_len, num_clips, add_blur, watermark),
+                  start_time, clip_len, num_clips, add_blur, watermark,
+                  range_start, range_end),
             daemon=True,
         )
         t.start()
@@ -1014,7 +1107,8 @@ def upload():
 
     t = threading.Thread(
         target=start_url_job,
-        args=(job_id, url, mode, title, duration, start_time, clip_len, num_clips, add_blur, watermark),
+        args=(job_id, url, mode, title, duration, start_time, clip_len, num_clips, add_blur, watermark,
+              range_start, range_end),
         daemon=True,
     )
     t.start()

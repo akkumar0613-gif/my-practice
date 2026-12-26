@@ -5,6 +5,10 @@ const fileSection = document.getElementById("fileSection");
 const urlSection = document.getElementById("urlSection");
 const autoSection = document.getElementById("autoSection");
 const singleSection = document.getElementById("singleSection");
+const rangeSection = document.getElementById("rangeSection");
+const rangeStart = document.getElementById("rangeStart");
+const rangeEnd = document.getElementById("rangeEnd");
+const rangePreview = document.getElementById("rangePreview");
 const videoFile = document.getElementById("videoFile");
 const videoUrl = document.getElementById("videoUrl");
 const fileDropZone = document.getElementById("fileDropZone");
@@ -17,6 +21,7 @@ const toastEl = document.getElementById("toast");
 const ACTIVE_JOB_KEY = "reelmaker_active_job";
 const MAX_MB = Number(window.REELMAKER_MAX_MB || 500);
 const MAX_POLL_ERRORS = 8;
+const MAX_RANGE_CLIPS = 12;
 
 let pollTimer = null;
 let pollErrors = 0;
@@ -44,6 +49,76 @@ function formatBytesMB(bytes) {
   return (bytes / (1024 * 1024)).toFixed(1) + " MB";
 }
 
+function formatClock(totalSec) {
+  const t = Math.max(0, Math.round(Number(totalSec) || 0));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = t % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+// Same rules as backend parse_time_input:
+// plain number = minutes, "mm:ss" or "hh:mm:ss" also accepted.
+function parseRangeTime(raw) {
+  let s = String(raw == null ? "" : raw).trim().toLowerCase().replace(",", ".");
+  if (!s) return null;
+  s = s.replace(/\s*(minutes?|mins?|mint|m)$/, "").trim();
+  if (s.includes(":")) {
+    const parts = s.split(":");
+    if (parts.length < 2 || parts.length > 3) return null;
+    const nums = parts.map((p) => Number(p));
+    if (nums.some((n) => !Number.isFinite(n) || n < 0)) return null;
+    if (nums.slice(1).some((n) => n >= 60)) return null;
+    return parts.length === 2
+      ? nums[0] * 60 + nums[1]
+      : nums[0] * 3600 + nums[1] * 60 + nums[2];
+  }
+  const mins = Number(s);
+  if (!Number.isFinite(mins) || mins < 0) return null;
+  return mins * 60;
+}
+
+function updateRangePreview() {
+  if (!rangePreview) return;
+  const rawStart = rangeStart ? rangeStart.value.trim() : "";
+  const rawEnd = rangeEnd ? rangeEnd.value.trim() : "";
+  if (!rawStart && !rawEnd) {
+    rangePreview.textContent = "";
+    rangePreview.classList.remove("warn");
+    return;
+  }
+  const startSec = parseRangeTime(rawStart);
+  const endSec = parseRangeTime(rawEnd);
+  if (startSec === null || endSec === null) {
+    rangePreview.textContent = "⏱️ Start aur End dono bharo — jaise 29 aur 32, ya 29:30.";
+    rangePreview.classList.remove("warn");
+    return;
+  }
+  if (endSec <= startSec) {
+    rangePreview.textContent = "⚠️ End time, Start time se bada hona chahiye.";
+    rangePreview.classList.add("warn");
+    return;
+  }
+  const span = endSec - startSec;
+  const clipLen = Number(getRadio("range_clip_len")?.value || 60);
+  const count = Math.max(1, Math.ceil(span / clipLen));
+  const per = span / count;
+  if (count > MAX_RANGE_CLIPS) {
+    rangePreview.textContent =
+      `⚠️ ${formatClock(startSec)} → ${formatClock(endSec)} = ${count} reels (max ${MAX_RANGE_CLIPS}). ` +
+      "Range chhota karo ya lambi length select karo.";
+    rangePreview.classList.add("warn");
+    return;
+  }
+  rangePreview.classList.remove("warn");
+  rangePreview.textContent =
+    `⏱️ ${formatClock(startSec)} → ${formatClock(endSec)} (${Math.round(span)}s) = ` +
+    `${count} reel${count > 1 ? "s" : ""} × ~${Math.round(per)}s`;
+}
+
 function refreshActiveStates() {
   document.querySelectorAll(".seg-item, .mode-card, .pill").forEach((label) => {
     const input = label.querySelector("input");
@@ -58,11 +133,18 @@ function toggleUploadType() {
 }
 
 function toggleMode() {
-  const isAuto = getRadio("mode")?.value === "auto";
-  autoSection.style.display = isAuto ? "block" : "none";
-  singleSection.style.display = isAuto ? "none" : "block";
+  const mode = getRadio("mode")?.value || "auto";
+  autoSection.style.display = mode === "auto" ? "block" : "none";
+  singleSection.style.display = mode === "single" ? "block" : "none";
+  if (rangeSection) rangeSection.style.display = mode === "range" ? "block" : "none";
+  if (mode === "range") updateRangePreview();
   if (!submitBtn.disabled) {
-    submitBtn.innerText = isAuto ? "✂️ Auto Shorts Banaye" : "🚀 Reel Banaye";
+    submitBtn.innerText =
+      mode === "auto"
+        ? "✂️ Auto Shorts Banaye"
+        : mode === "range"
+          ? "✂️ Time Range Cut Karein"
+          : "🚀 Reel Banaye";
   }
 }
 
@@ -91,6 +173,10 @@ function onAnyChange() {
 
 form.querySelectorAll('input[type="radio"]').forEach((r) => {
   r.addEventListener("change", onAnyChange);
+});
+
+[rangeStart, rangeEnd].forEach((el) => {
+  if (el) el.addEventListener("input", updateRangePreview);
 });
 
 videoFile.addEventListener("change", updateFileLabel);
@@ -272,13 +358,16 @@ function renderReels(job, jobId) {
 
   if (!reels.length) return renderErrorBox("Koi reel generate nahi hui.");
 
+  const isRange = job.mode === "range";
   const cards = reels
     .map((r) => {
-      const safeTitle = escapeHtml(r.title || `Short #${r.index}`);
+      const safeTitle = escapeHtml(r.title || (isRange ? `Cut #${r.index}` : `Short #${r.index}`));
       const safeUrl = escapeHtml(r.url);
       const safeDl = escapeHtml(r.download_url);
-      const durBadge = r.duration ? `<span class="dur-badge">${Math.round(r.duration)}s</span>` : "";
-      const meta = r.start ? `Video ke ${Math.round(r.start)}s se cut` : "Shuru se";
+      const durBadge = r.duration
+        ? `<span class="dur-badge">${r.duration >= 60 ? formatClock(r.duration) : Math.round(r.duration) + "s"}</span>`
+        : "";
+      const meta = r.start ? `Video ke ${formatClock(r.start)} se cut` : "Shuru se";
       return `
       <div class="reel-card">
         <div class="video-wrap">
@@ -296,12 +385,20 @@ function renderReels(job, jobId) {
 
   const zipBtn =
     reels.length > 1 && jobId
-      ? `<a href="/job/${escapeHtml(jobId)}/zip" class="btn btn-primary btn-sm">📦 Sab Shorts (ZIP)</a>`
+      ? `<a href="/job/${escapeHtml(jobId)}/zip" class="btn btn-primary btn-sm">📦 ${isRange ? "Sab Cuts" : "Sab Shorts"} (ZIP)</a>`
       : "";
+
+  const doneHeading = isRange
+    ? reels.length > 1
+      ? `${reels.length} Cuts Taiyar Hain!`
+      : "Cut Taiyar Hai!"
+    : reels.length > 1
+      ? `${reels.length} Shorts Taiyar Hain!`
+      : "Reel Taiyar Hai!";
 
   return `
     <div class="result-box">
-      <h3>🎉 ${reels.length > 1 ? reels.length + " Shorts Taiyar Hain!" : "Reel Taiyar Hai!"}</h3>
+      <h3>🎉 ${doneHeading}</h3>
       <p>${escapeHtml(job.message || "")}</p>
       <div class="reel-list">${cards}</div>
       <div class="result-actions">
@@ -428,6 +525,31 @@ form.addEventListener("submit", async (e) => {
     if (mode === "auto") {
       fd.append("num_clips", numClips);
       fd.append("clip_len", clipLen);
+    } else if (mode === "range") {
+      const rawStart = rangeStart ? rangeStart.value.trim() : "";
+      const rawEnd = rangeEnd ? rangeEnd.value.trim() : "";
+      if (!rawStart || !rawEnd) {
+        throw new Error("Start aur End time dono bharo (jaise 29 aur 32).");
+      }
+      const startSec = parseRangeTime(rawStart);
+      const endSec = parseRangeTime(rawEnd);
+      if (startSec === null || endSec === null) {
+        throw new Error("Time format galat hai — minute (29) ya mm:ss (29:30) likho.");
+      }
+      if (endSec <= startSec) {
+        throw new Error("End time, Start time se bada hona chahiye.");
+      }
+      const rangeClipLen = Number(getRadio("range_clip_len")?.value || 60);
+      const count = Math.max(1, Math.ceil((endSec - startSec) / rangeClipLen));
+      if (count > MAX_RANGE_CLIPS) {
+        throw new Error(
+          `Ye range bahut lambi hai (${count} reels banenge, max ${MAX_RANGE_CLIPS}). ` +
+            "Range chhota karo ya lambi clip length select karo."
+        );
+      }
+      fd.append("range_start", rawStart);
+      fd.append("range_end", rawEnd);
+      fd.append("clip_len", String(rangeClipLen));
     } else {
       const dur = document.getElementById("duration").value.trim();
       const start = document.getElementById("startTime")?.value.trim() || "0";

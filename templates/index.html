@@ -96,6 +96,12 @@
             <span class="mode-title">Single Reel</span>
             <span class="mode-desc">Apna start time & manual duration</span>
           </label>
+          <label class="mode-card">
+            <input type="radio" name="mode" value="range">
+            <span class="mode-icon">⏱️</span>
+            <span class="mode-title">Time Range</span>
+            <span class="mode-desc">Start–end minute ke beech ka content cut karo</span>
+          </label>
         </div>
       </fieldset>
 
@@ -136,6 +142,32 @@
           </div>
         </div>
         <small class="hint">Duration khali chhodne par max 120 sec tak cut hoga.</small>
+      </div>
+
+      <!-- Time range settings -->
+      <div id="rangeSection" class="field" style="display:none;">
+        <div class="field-label">3. Time range cut</div>
+        <div class="form-row">
+          <div>
+            <label class="sub-label" for="rangeStart">Start (minute ya mm:ss)</label>
+            <input type="text" name="range_start" id="rangeStart" placeholder="29" inputmode="decimal" autocomplete="off">
+          </div>
+          <div>
+            <label class="sub-label" for="rangeEnd">End (minute ya mm:ss)</label>
+            <input type="text" name="range_end" id="rangeEnd" placeholder="32" inputmode="decimal" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="sub-label">Har reel ki length</div>
+        <div class="pill-row">
+          <label class="pill"><input type="radio" name="range_clip_len" value="30"><span>30 sec</span></label>
+          <label class="pill active"><input type="radio" name="range_clip_len" value="60" checked><span>60 sec</span></label>
+          <label class="pill"><input type="radio" name="range_clip_len" value="90"><span>90 sec</span></label>
+          <label class="pill"><input type="radio" name="range_clip_len" value="120"><span>120 sec</span></label>
+        </div>
+
+        <div class="range-preview" id="rangePreview"></div>
+        <small class="hint">Plain number = minute (29 = 29:00), ya mm:ss likho (29:30). Example: Start 29, End 32 → 29 se 32 minute ke beech ka content. Range lambi ho to reels barabar hisson mein bat jaate hain (max 12 reels).</small>
       </div>
 
       <div class="field">
@@ -195,6 +227,7 @@
     <ul>
       <li><strong>Auto Shorts:</strong> Audio ki loudness aur energy dynamics analyze karke best moments dhoondhe jaate hain. (No-audio video par evenly spaced cuts milte hain.)</li>
       <li><strong>Single Reel:</strong> Start time aur duration aap khud choose karo (up to 120 sec).</li>
+      <li><strong>Time Range:</strong> Jaise Start <code>29</code> aur End <code>32</code> → 29:00 se 32:00 minute ke beech ka content reels mein cut hoga. (Plain number = minute, ya <code>29:30</code> format.)</li>
       <li>Title, <strong>Watermark</strong> aur <strong>Blur/Crop</strong> dono modes mein Hindi + English font ke saath kaam karte hain.</li>
       <li>Page refresh karne par bhi active job ka progress auto-resume hota hai.</li>
     </ul>
