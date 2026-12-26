@@ -3,33 +3,45 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Reel Gallery | Reel Maker</title>
+<title>Gallery — ReelMaker</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
 
 <nav class="navbar">
-  <div class="logo">🎬 Reel Maker</div>
-  <a href="/" class="nav-link">⬅️ Wapas</a>
+  <a href="/" class="brand">
+    <span class="brand-mark">🎬</span>
+    <span class="brand-text">Reel<span>Maker</span></span>
+  </a>
+  <a href="/" class="nav-link">＋ Naya Banaye</a>
 </nav>
 
 <main class="container">
-  <h1>📁 Processed Reels</h1>
-  <p class="subtitle">Sabhi banaye hue reels yahan save rahenge.</p>
+  <section class="hero" style="padding-bottom:1.2rem;">
+    <h1>📁 Aapke <span class="gradient-text">Shorts & Reels</span></h1>
+    <p class="subtitle">Preview karo, download karo, ya delete karo.</p>
+    {% if reels %}
+    <div class="chips">
+      <span class="chip">🎬 {{ total }} reels</span>
+      <span class="chip">💾 {{ total_mb }} MB</span>
+    </div>
+    {% endif %}
+  </section>
 
   {% if reels %}
-    <div class="gallery-grid" id="galleryGrid">
+    <div class="gallery-grid">
       {% for reel in reels %}
       <div class="gallery-item">
-        <video class="reel-preview" src="{{ reel.url }}" preload="metadata" muted></video>
+        <video class="reel-preview" src="{{ reel.preview_url }}" controls playsinline preload="metadata"></video>
         <div class="reel-info">
           <div class="reel-name">{{ reel.name }}</div>
-          <div class="reel-meta">{{ reel.size_mb }} MB &bull; {{ reel.created }}</div>
+          <div class="reel-meta">{{ reel.size_mb }} MB • {{ reel.created }}</div>
         </div>
         <div class="reel-actions">
-          <a href="{{ reel.url }}" download class="btn btn-sm btn-outline">⬇️ Download</a>
-          <form action="/delete/{{ reel.name }}" method="POST" style="display:inline;" onsubmit="return confirm('Ye reel delete karna hai?')">
-            <button type="submit" class="btn btn-sm btn-danger">🗑️ Delete</button>
+          <a href="{{ reel.download_url }}" download class="btn btn-sm btn-primary">⬇️ Download</a>
+          <form action="/delete/{{ reel.name }}" method="POST" onsubmit="return confirm('Ye reel delete karna hai?')">
+            <button type="submit" class="btn btn-sm btn-danger">🗑️</button>
           </form>
         </div>
       </div>
@@ -37,7 +49,8 @@
     </div>
   {% else %}
     <div class="empty-state">
-      <p>Abhi koi reel nahi hai. Pehle <a href="/">video upload</a> karein.</p>
+      <p style="font-size:1.05rem; margin-bottom:0.35rem;">Abhi koi reel nahi hai.</p>
+      <p>Pehle <a href="/">video ya YouTube link se shorts banayein →</a></p>
     </div>
   {% endif %}
 </main>
