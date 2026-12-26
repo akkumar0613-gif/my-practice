@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#060913">
+<meta name="description" content="ReelMaker Gallery — Apne banaye hue 9:16 vertical shorts preview, share, download ya delete karein.">
 <title>Gallery — ReelMaker</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
@@ -18,34 +20,74 @@
 </nav>
 
 <main class="container">
-  <section class="hero" style="padding-bottom:1.2rem;">
+  <section class="hero" style="padding-bottom:1.1rem;">
     <h1>📁 Aapke <span class="gradient-text">Shorts & Reels</span></h1>
-    <p class="subtitle">Preview karo, download karo, ya delete karo.</p>
-    {% if reels %}
-    <div class="chips">
-      <span class="chip">🎬 {{ total }} reels</span>
-      <span class="chip">💾 {{ total_mb }} MB</span>
+    <p class="subtitle">Preview karo, search/sort karo, share karo, download karo ya delete karo.</p>
+    <div class="chips" id="statsChips" {% if not reels %}style="display:none;"{% endif %}>
+      <span class="chip" id="totalCountChip">🎬 {{ total }} reels</span>
+      <span class="chip" id="totalSizeChip">💾 {{ total_mb }} MB</span>
     </div>
-    {% endif %}
   </section>
 
   {% if reels %}
-    <div class="gallery-grid">
+    <div class="gallery-toolbar" id="galleryToolbar">
+      <div class="search-wrap">
+        <span class="input-icon">🔍</span>
+        <input type="text" id="gallerySearch" placeholder="Reel search karein..." aria-label="Search reels">
+      </div>
+      <select id="gallerySort" aria-label="Sort reels">
+        <option value="newest">Newest first</option>
+        <option value="oldest">Oldest first</option>
+        <option value="largest">Largest first</option>
+        <option value="smallest">Smallest first</option>
+      </select>
+      <button type="button" id="selectModeBtn" class="btn btn-sm btn-outline" title="Select reels for ZIP download">☑️ Select</button>
+      <button type="button" id="deleteAllBtn" class="btn btn-sm btn-danger" title="Delete all reels">🗑️ Clear All</button>
+    </div>
+
+    <div class="selection-bar hidden" id="selectionBar" aria-live="polite">
+      <span class="selection-count" id="selectionCount">0 selected</span>
+      <button type="button" id="selectAllBtn" class="btn btn-sm btn-outline">Select All</button>
+      <button type="button" id="downloadSelectedBtn" class="btn btn-sm btn-primary" disabled>📦 ZIP Download</button>
+      <button type="button" id="cancelSelectBtn" class="btn btn-sm btn-outline">Cancel</button>
+    </div>
+
+    <div class="gallery-grid" id="galleryGrid">
       {% for reel in reels %}
-      <div class="gallery-item">
-        <video class="reel-preview" src="{{ reel.preview_url }}" controls playsinline preload="metadata"></video>
+      <div class="gallery-item"
+           data-name="{{ reel.display_name|lower }} {{ reel.name|lower }}"
+           data-mtime="{{ reel.mtime }}"
+           data-size="{{ reel.size_bytes }}"
+           data-filename="{{ reel.name }}">
+        <div class="video-wrap">
+          <video class="reel-preview" src="{{ reel.preview_url }}" controls playsinline preload="metadata"></video>
+          {% if reel.duration %}<span class="dur-badge">{{ reel.duration|round|int }}s</span>{% endif %}
+          <label class="select-box" title="Select reel">
+            <input type="checkbox" class="reel-check" value="{{ reel.name }}" aria-label="Select {{ reel.display_name }}">
+            <span class="checkmark" aria-hidden="true"></span>
+          </label>
+        </div>
         <div class="reel-info">
-          <div class="reel-name">{{ reel.name }}</div>
+          <div class="reel-name" title="{{ reel.display_name }}">{{ reel.display_name }}</div>
           <div class="reel-meta">{{ reel.size_mb }} MB • {{ reel.created }}</div>
         </div>
         <div class="reel-actions">
-          <a href="{{ reel.download_url }}" download class="btn btn-sm btn-primary">⬇️ Download</a>
-          <form action="/delete/{{ reel.name }}" method="POST" onsubmit="return confirm('Ye reel delete karna hai?')">
-            <button type="submit" class="btn btn-sm btn-danger">🗑️</button>
-          </form>
+          <a href="{{ reel.download_url }}" download class="btn btn-sm btn-primary" aria-label="Download {{ reel.display_name }}">⬇️</a>
+          <button type="button" class="btn btn-sm btn-outline share-btn"
+                  data-url="{{ reel.download_url }}"
+                  data-title="{{ reel.display_name }}"
+                  aria-label="Share {{ reel.display_name }}">🔗</button>
+          <button type="button" class="btn btn-sm btn-danger delete-btn"
+                  data-filename="{{ reel.name }}"
+                  data-title="{{ reel.display_name }}"
+                  aria-label="Delete {{ reel.display_name }}">🗑️</button>
         </div>
       </div>
       {% endfor %}
+    </div>
+
+    <div id="noMatchState" class="empty-state hidden">
+      <p>Is search se koi reel match nahi hui.</p>
     </div>
   {% else %}
     <div class="empty-state">
@@ -55,5 +97,31 @@
   {% endif %}
 </main>
 
+<footer class="footer">
+  <div class="footer-links">
+    <a href="/">Home</a>
+    <span>•</span>
+    <a href="/gallery">Gallery</a>
+    <span>•</span>
+    <a href="/health" target="_blank" rel="noopener">Status</a>
+  </div>
+  <p>ReelMaker — Local 9:16 Vertical Shorts Converter</p>
+</footer>
+
+<!-- Custom confirm modal (replaces native confirm()) -->
+<div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="modal-card">
+    <h3 id="confirmTitle">Confirm Delete</h3>
+    <p id="confirmMessage">Kya aap sure hain?</p>
+    <div class="modal-actions">
+      <button type="button" id="confirmCancel" class="btn btn-sm btn-outline">Cancel</button>
+      <button type="button" id="confirmOk" class="btn btn-sm btn-danger">Delete</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<script src="{{ url_for('static', filename='js/gallery.js') }}"></script>
 </body>
 </html>

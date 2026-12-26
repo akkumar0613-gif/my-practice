@@ -7,23 +7,45 @@ const autoSection = document.getElementById("autoSection");
 const singleSection = document.getElementById("singleSection");
 const videoFile = document.getElementById("videoFile");
 const videoUrl = document.getElementById("videoUrl");
+const fileDropZone = document.getElementById("fileDropZone");
+const fileLabel = document.getElementById("fileLabel");
+const fileMeta = document.getElementById("fileMeta");
+const pasteUrlBtn = document.getElementById("pasteUrlBtn");
+const clearUrlBtn = document.getElementById("clearUrlBtn");
+const toastEl = document.getElementById("toast");
 
-let pollingInterval = null;
+const ACTIVE_JOB_KEY = "reelmaker_active_job";
+const MAX_MB = Number(window.REELMAKER_MAX_MB || 500);
+const MAX_POLL_ERRORS = 8;
+
+let pollTimer = null;
+let pollErrors = 0;
+let currentJobId = null;
+
+function showToast(msg) {
+  if (!toastEl) return;
+  toastEl.textContent = msg;
+  toastEl.classList.remove("hidden");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => toastEl.classList.add("hidden"), 2500);
+}
 
 function getRadio(name) {
   return document.querySelector(`input[name="${name}"]:checked`);
 }
 
+function escapeHtml(text) {
+  const div = document.createElement("div");
+  div.textContent = text == null ? "" : String(text);
+  return div.innerHTML;
+}
+
+function formatBytesMB(bytes) {
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
 function refreshActiveStates() {
-  document.querySelectorAll(".seg-item").forEach((label) => {
-    const input = label.querySelector("input");
-    label.classList.toggle("active", !!(input && input.checked));
-  });
-  document.querySelectorAll(".mode-card").forEach((label) => {
-    const input = label.querySelector("input");
-    label.classList.toggle("active", !!(input && input.checked));
-  });
-  document.querySelectorAll(".pill").forEach((label) => {
+  document.querySelectorAll(".seg-item, .mode-card, .pill").forEach((label) => {
     const input = label.querySelector("input");
     label.classList.toggle("active", !!(input && input.checked));
   });
@@ -31,17 +53,8 @@ function refreshActiveStates() {
 
 function toggleUploadType() {
   const isUrl = getRadio("upload_type")?.value === "url";
-  if (isUrl) {
-    fileSection.style.display = "none";
-    urlSection.style.display = "block";
-    videoFile.required = false;
-    videoUrl.required = true;
-  } else {
-    fileSection.style.display = "block";
-    urlSection.style.display = "none";
-    videoFile.required = true;
-    videoUrl.required = false;
-  }
+  fileSection.style.display = isUrl ? "none" : "block";
+  urlSection.style.display = isUrl ? "block" : "none";
 }
 
 function toggleMode() {
@@ -50,6 +63,23 @@ function toggleMode() {
   singleSection.style.display = isAuto ? "none" : "block";
   if (!submitBtn.disabled) {
     submitBtn.innerText = isAuto ? "✂️ Auto Shorts Banaye" : "🚀 Reel Banaye";
+  }
+}
+
+function updateClearBtn() {
+  if (!clearUrlBtn || !videoUrl) return;
+  clearUrlBtn.classList.toggle("hidden", !videoUrl.value.trim());
+}
+
+function updateFileLabel() {
+  if (!fileLabel) return;
+  if (videoFile.files.length) {
+    const f = videoFile.files[0];
+    fileLabel.textContent = f.name;
+    if (fileMeta) fileMeta.textContent = `${formatBytesMB(f.size)} • Ready to upload`;
+  } else {
+    fileLabel.textContent = "Video file select karein ya drag & drop karein";
+    if (fileMeta) fileMeta.textContent = `MP4, MOV, MKV, AVI, WEBM — max ${MAX_MB} MB`;
   }
 }
 
@@ -63,20 +93,89 @@ form.querySelectorAll('input[type="radio"]').forEach((r) => {
   r.addEventListener("change", onAnyChange);
 });
 
-videoFile.addEventListener("change", () => {
-  const nameEl = document.getElementById("fileLabel");
-  if (nameEl) {
-    nameEl.textContent = videoFile.files.length
-      ? videoFile.files[0].name
-      : "Video file select karein";
-  }
-});
+videoFile.addEventListener("change", updateFileLabel);
+if (videoUrl) {
+  videoUrl.addEventListener("input", updateClearBtn);
+  updateClearBtn();
+}
+
+if (pasteUrlBtn) {
+  pasteUrlBtn.addEventListener("click", async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (txt) {
+        videoUrl.value = txt.trim();
+        updateClearBtn();
+        videoUrl.focus();
+        showToast("Link paste ho gaya");
+      }
+    } catch {
+      showToast("Clipboard access nahi mila — manually paste karein");
+      videoUrl.focus();
+    }
+  });
+}
+
+if (clearUrlBtn) {
+  clearUrlBtn.addEventListener("click", () => {
+    videoUrl.value = "";
+    updateClearBtn();
+    videoUrl.focus();
+  });
+}
+
+// Drag & Drop support
+if (fileDropZone) {
+  ["dragenter", "dragover"].forEach((evt) => {
+    fileDropZone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fileDropZone.classList.add("dragover");
+    });
+  });
+  ["dragleave", "drop"].forEach((evt) => {
+    fileDropZone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fileDropZone.classList.remove("dragover");
+    });
+  });
+  fileDropZone.addEventListener("drop", (e) => {
+    const dt = e.dataTransfer;
+    if (dt && dt.files && dt.files.length) {
+      videoFile.files = dt.files;
+      updateFileLabel();
+    }
+  });
+}
+
+// Attach fallback on any video load error
+function wireVideoFallbacks(root = document) {
+  root.querySelectorAll("video").forEach((v) => {
+    if (v.dataset.wired) return;
+    v.dataset.wired = "1";
+    v.addEventListener("error", () => {
+      const wrap = v.parentElement;
+      if (wrap && !wrap.querySelector(".video-err")) {
+        const msg = document.createElement("div");
+        msg.className = "video-err";
+        msg.textContent = "Preview load nahi hua — Download try karein";
+        wrap.appendChild(msg);
+      }
+    });
+  });
+}
+wireVideoFallbacks();
 
 onAnyChange();
 
-function showResult(html) {
+function showResult(html, scroll = false) {
   resultArea.innerHTML = html;
   resultArea.classList.remove("hidden");
+  wireVideoFallbacks(resultArea);
+  if (scroll) {
+    resultArea.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
 }
 
 function hideResult() {
@@ -84,19 +183,74 @@ function hideResult() {
   resultArea.innerHTML = "";
 }
 
-function setLoading(loading) {
+function setLoading(loading, label) {
   submitBtn.disabled = loading;
   if (loading) {
-    submitBtn.innerText = "⏳ Process ho raha hai...";
+    submitBtn.innerText = label || "⏳ Process ho raha hai...";
   } else {
     toggleMode();
   }
 }
 
-function escapeHtml(text) {
-  const div = document.createElement("div");
-  div.textContent = text == null ? "" : String(text);
-  return div.innerHTML;
+function saveActiveJob(jobId) {
+  try {
+    if (jobId) localStorage.setItem(ACTIVE_JOB_KEY, jobId);
+    else localStorage.removeItem(ACTIVE_JOB_KEY);
+  } catch {}
+}
+
+function getActiveJob() {
+  try {
+    return localStorage.getItem(ACTIVE_JOB_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function renderProgress(message, pct) {
+  const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
+  return `
+    <div class="status-text">
+      <span>${escapeHtml(message || "Processing...")}</span>
+      <span>${Math.round(safePct)}%</span>
+    </div>
+    <div class="progress-container">
+      <div class="progress-bar" style="width: ${safePct}%"></div>
+    </div>
+  `;
+}
+
+function renderErrorBox(message) {
+  return `
+    <div class="result-box error-box">
+      <h3>❌ Error</h3>
+      <p>${escapeHtml(message || "Koi error aaya")}</p>
+      <div class="result-actions">
+        <button type="button" class="btn btn-outline btn-sm" id="resetResultBtn">↺ Dobara Try Karein</button>
+        <a href="/gallery" class="btn btn-outline btn-sm">📁 Gallery</a>
+      </div>
+    </div>
+  `;
+}
+
+function wireResetBtn() {
+  const btn = document.getElementById("resetResultBtn");
+  if (btn) {
+    btn.addEventListener("click", () => {
+      stopPolling();
+      saveActiveJob(null);
+      currentJobId = null;
+      hideResult();
+      setLoading(false);
+    });
+  }
 }
 
 function renderReels(job, jobId) {
@@ -106,6 +260,7 @@ function renderReels(job, jobId) {
       ? [
           {
             file: job.output_file,
+            title: job.title || "Single Reel",
             url: `/preview/${job.output_file}`,
             download_url: `/reels/${job.output_file}`,
             duration: job.duration || 0,
@@ -115,25 +270,33 @@ function renderReels(job, jobId) {
         ]
       : []);
 
-  if (!reels.length) return "";
+  if (!reels.length) return renderErrorBox("Koi reel generate nahi hui.");
 
   const cards = reels
-    .map(
-      (r) => `
+    .map((r) => {
+      const safeTitle = escapeHtml(r.title || `Short #${r.index}`);
+      const safeUrl = escapeHtml(r.url);
+      const safeDl = escapeHtml(r.download_url);
+      const durBadge = r.duration ? `<span class="dur-badge">${Math.round(r.duration)}s</span>` : "";
+      const meta = r.start ? `Video ke ${Math.round(r.start)}s se cut` : "Shuru se";
+      return `
       <div class="reel-card">
-        <video class="reel-video" src="${r.url}" controls playsinline preload="metadata"></video>
-        <div class="reel-card-info">
-          <div class="reel-card-title">Short #${r.index}${r.duration ? ` • ${Math.round(r.duration)}s` : ""}</div>
-          <div class="reel-meta">${r.start ? `Video ke ${Math.round(r.start)}s se cut` : "Shuru se"}</div>
-          <a href="${r.download_url}" download class="btn btn-sm btn-primary">⬇️ Download</a>
+        <div class="video-wrap">
+          <video class="reel-video" src="${safeUrl}" controls playsinline preload="metadata"></video>
+          ${durBadge}
         </div>
-      </div>`
-    )
+        <div class="reel-card-info">
+          <div class="reel-card-title" title="${safeTitle}">${safeTitle}</div>
+          <div class="reel-meta">${escapeHtml(meta)}</div>
+          <a href="${safeDl}" download class="btn btn-sm btn-primary">⬇️ Download</a>
+        </div>
+      </div>`;
+    })
     .join("");
 
   const zipBtn =
     reels.length > 1 && jobId
-      ? `<a href="/job/${jobId}/zip" class="btn btn-primary btn-sm" style="margin-top:0.8rem;">📦 Sab Shorts Download Karein (ZIP)</a>`
+      ? `<a href="/job/${escapeHtml(jobId)}/zip" class="btn btn-primary btn-sm">📦 Sab Shorts (ZIP)</a>`
       : "";
 
   return `
@@ -141,66 +304,116 @@ function renderReels(job, jobId) {
       <h3>🎉 ${reels.length > 1 ? reels.length + " Shorts Taiyar Hain!" : "Reel Taiyar Hai!"}</h3>
       <p>${escapeHtml(job.message || "")}</p>
       <div class="reel-list">${cards}</div>
-      <div style="display:flex; flex-wrap:wrap; gap:0.5rem; justify-content:center; margin-top:0.8rem;">
+      <div class="result-actions">
         ${zipBtn}
         <a href="/gallery" class="btn btn-outline btn-sm">📁 Gallery Dekhein</a>
+        <button type="button" class="btn btn-outline btn-sm" id="resetResultBtn">＋ Naya Banaye</button>
       </div>
     </div>
   `;
 }
 
-function startPolling(jobId) {
-  if (pollingInterval) clearInterval(pollingInterval);
+async function pollOnce(jobId) {
+  if (currentJobId !== jobId) return;
+  try {
+    const res = await fetch(`/job/${encodeURIComponent(jobId)}`, {
+      headers: { "X-Requested-With": "fetch" },
+    });
 
-  pollingInterval = setInterval(async () => {
-    try {
-      const res = await fetch(`/job/${jobId}`);
-      const job = await res.json();
-
-      if (job.status === "done") {
-        clearInterval(pollingInterval);
-        pollingInterval = null;
-        showResult(renderReels(job, jobId));
-        setLoading(false);
-        return;
-      }
-
-      if (job.status === "error") {
-        clearInterval(pollingInterval);
-        pollingInterval = null;
-        showResult(`
-          <div class="result-box error-box">
-            <h3>❌ Error</h3>
-            <p>${escapeHtml(job.error || "Koi error aaya")}</p>
-          </div>
-        `);
-        setLoading(false);
-        return;
-      }
-
-      const pct = Math.max(0, Math.min(100, Number(job.progress) || 0));
-      showResult(`
-        <div class="status-text">
-          <span>${escapeHtml(job.message || "Processing...")}</span>
-          <span>${pct}%</span>
-        </div>
-        <div class="progress-container">
-          <div class="progress-bar" style="width: ${pct}%"></div>
-        </div>
-      `);
-    } catch (e) {
-      console.error(e);
+    if (res.status === 404) {
+      stopPolling();
+      saveActiveJob(null);
+      setLoading(false);
+      showResult(renderErrorBox("Job expire ho gaya ya server restart hua. Gallery check karein ya naya job banayein."));
+      wireResetBtn();
+      return;
     }
-  }, 1500);
+
+    const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+    if (!res.ok || !ct.includes("application/json")) {
+      throw new Error(`Server response error (${res.status})`);
+    }
+
+    const job = await res.json();
+    pollErrors = 0;
+
+    if (job.status === "done") {
+      stopPolling();
+      saveActiveJob(null);
+      setLoading(false);
+      showResult(renderReels(job, jobId), true);
+      wireResetBtn();
+      return;
+    }
+
+    if (job.status === "error") {
+      stopPolling();
+      saveActiveJob(null);
+      setLoading(false);
+      showResult(renderErrorBox(job.error || job.message || "Koi error aaya"), true);
+      wireResetBtn();
+      return;
+    }
+
+    showResult(renderProgress(job.message, job.progress));
+    pollTimer = setTimeout(() => pollOnce(jobId), 1500);
+  } catch (err) {
+    pollErrors += 1;
+    if (pollErrors >= MAX_POLL_ERRORS) {
+      stopPolling();
+      setLoading(false);
+      showResult(renderErrorBox("Server se connection toot gaya. Page refresh karke check karein."));
+      wireResetBtn();
+      return;
+    }
+    pollTimer = setTimeout(() => pollOnce(jobId), 2500);
+  }
+}
+
+function startPolling(jobId) {
+  stopPolling();
+  pollErrors = 0;
+  currentJobId = jobId;
+  saveActiveJob(jobId);
+  pollOnce(jobId);
+}
+
+function uploadWithProgress(fd) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/upload");
+    xhr.setRequestHeader("X-Requested-With", "fetch");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) {
+        const pct = Math.min(99, Math.round((e.loaded / e.total) * 100));
+        showResult(renderProgress(`Video upload ho raha hai... (${formatBytesMB(e.loaded)} / ${formatBytesMB(e.total)})`, pct));
+      }
+    };
+    xhr.onload = () => {
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        return reject(new Error(`Upload failed (${xhr.status})`));
+      }
+      if (xhr.status < 200 || xhr.status >= 300 || (data && data.error)) {
+        return reject(new Error((data && data.error) || "Request fail hui"));
+      }
+      resolve(data);
+    };
+    xhr.onerror = () => reject(new Error("Network error: upload fail ho gaya."));
+    xhr.ontimeout = () => reject(new Error("Upload timeout ho gaya."));
+    xhr.send(fd);
+  });
 }
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
+  stopPolling();
   hideResult();
-  setLoading(true);
 
   const isUrlMode = getRadio("upload_type")?.value === "url";
-  const mode = getRadio("mode")?.value || "single";
+  const mode = getRadio("mode")?.value || "auto";
   const numClips = getRadio("num_clips")?.value || "3";
   const clipLen = getRadio("clip_len")?.value || "30";
 
@@ -208,43 +421,69 @@ form.addEventListener("submit", async (e) => {
     const fd = new FormData();
     fd.append("mode", mode);
     fd.append("title", document.getElementById("title").value.trim());
+    const watermarkEl = document.getElementById("watermark");
+    fd.append("watermark", watermarkEl ? watermarkEl.value.trim() : "");
     fd.append("add_blur", document.getElementById("add_blur").checked ? "true" : "false");
 
     if (mode === "auto") {
       fd.append("num_clips", numClips);
       fd.append("clip_len", clipLen);
     } else {
-      fd.append("duration", document.getElementById("duration").value.trim());
+      const dur = document.getElementById("duration").value.trim();
+      const start = document.getElementById("startTime")?.value.trim() || "0";
+      if (dur && (Number(dur) < 5 || Number(dur) > 120)) {
+        throw new Error("Duration 5 se 120 second ke beech honi chahiye.");
+      }
+      if (Number(start) < 0) {
+        throw new Error("Start time 0 ya usse zyada hona chahiye.");
+      }
+      fd.append("duration", dur);
+      fd.append("start_time", start);
     }
 
     if (isUrlMode) {
       const url = videoUrl.value.trim();
-      if (!url) throw new Error("Pehle YouTube ya video ka link daalo");
+      if (!url) throw new Error("Pehle YouTube ya video ka link daalo.");
+      if (!/^https?:\/\//i.test(url)) {
+        throw new Error("Link http:// ya https:// se shuru hona chahiye.");
+      }
       fd.append("video_url", url);
+      setLoading(true, "⏳ Job start ho raha hai...");
+      showResult(renderProgress("Job queue mein bhej rahe hain...", 2), true);
+
+      const res = await fetch("/upload", {
+        method: "POST",
+        body: fd,
+        headers: { "X-Requested-With": "fetch" },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) throw new Error(data.error || "Request fail hui");
+      startPolling(data.job_id);
     } else {
-      if (!videoFile.files.length) throw new Error("Pehle video file select karo");
-      fd.append("video", videoFile.files[0]);
+      if (!videoFile.files.length) throw new Error("Pehle video file select karo.");
+      const f = videoFile.files[0];
+      if (f.size > MAX_MB * 1024 * 1024) {
+        throw new Error(`File size ${MAX_MB} MB limit se badi hai (${formatBytesMB(f.size)}).`);
+      }
+      fd.append("video", f);
+      setLoading(true, "⬆️ Upload ho raha hai...");
+      showResult(renderProgress("Video upload shuru ho raha hai...", 1), true);
+      const data = await uploadWithProgress(fd);
+      setLoading(true, "⏳ Process ho raha hai...");
+      showResult(renderProgress("Job queue mein hai...", 5));
+      startPolling(data.job_id);
     }
-
-    const res = await fetch("/upload", { method: "POST", body: fd });
-    const data = await res.json();
-
-    if (!res.ok || data.error) {
-      throw new Error(data.error || "Request fail hui");
-    }
-
-    showResult(`
-      <div class="status-text"><span>Job queue mein hai...</span><span>0%</span></div>
-      <div class="progress-container"><div class="progress-bar" style="width: 2%"></div></div>
-    `);
-    startPolling(data.job_id);
   } catch (err) {
     setLoading(false);
-    showResult(`
-      <div class="result-box error-box">
-        <h3>❌ Error</h3>
-        <p>${escapeHtml(err.message)}</p>
-      </div>
-    `);
+    showResult(renderErrorBox(err.message), true);
+    wireResetBtn();
   }
 });
+
+// Resume unfinished job after page reload
+const savedJob = getActiveJob();
+if (savedJob) {
+  setLoading(true, "⏳ Job resume ho raha hai...");
+  showResult(renderProgress("Active job status check ho raha hai...", 5));
+  startPolling(savedJob);
+}

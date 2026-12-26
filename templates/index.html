@@ -3,6 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#060913">
+<meta name="description" content="ReelMaker — Podcast ya long video se auto highlights dhoondh kar 9:16 vertical shorts aur reels banayein.">
+<meta property="og:title" content="ReelMaker — Podcast se Viral Shorts">
+<meta property="og:description" content="YouTube link ya video file upload karein — automatic 9:16 vertical shorts banayein blur background aur title overlay ke saath.">
 <title>ReelMaker — Podcast se Viral Shorts</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
@@ -25,21 +29,22 @@
   <section class="hero">
     <div class="hero-badge">✨ Smart Highlight Clipping</div>
     <h1>Podcast & Documentary se<br><span class="gradient-text">Viral Shorts</span> banayein</h1>
-    <p class="subtitle">YouTube link paste karein — system khud best moments dhoondh kar 9:16 vertical shorts bana dega. Download karo aur use karo.</p>
+    <p class="subtitle">YouTube link paste karein ya video upload karein — system khud best moments dhoondh kar 9:16 vertical shorts bana dega.</p>
     <div class="chips">
       <span class="chip">✂️ Auto Highlights</span>
       <span class="chip">📱 9:16 Vertical</span>
       <span class="chip">🌫️ Blur Background</span>
+      <span class="chip">🏷️ Watermark</span>
       <span class="chip">⬇️ Instant Download</span>
     </div>
   </section>
 
   <div class="card upload-card">
-    <form id="uploadForm" enctype="multipart/form-data">
+    <form id="uploadForm" enctype="multipart/form-data" novalidate>
 
       <!-- Source -->
-      <div class="field">
-        <label class="field-label">1. Source chunein</label>
+      <fieldset class="field fieldset-clean">
+        <legend class="field-label">1. Source chunein</legend>
         <div class="segmented">
           <label class="seg-item active">
             <input type="radio" name="upload_type" value="url" checked>
@@ -50,30 +55,34 @@
             <span>📁 File Upload</span>
           </label>
         </div>
-      </div>
+      </fieldset>
 
       <div id="urlSection" class="field">
-        <div class="input-wrap">
+        <div class="input-wrap input-with-actions">
           <span class="input-icon">🔗</span>
-          <input type="text" name="video_url" id="videoUrl" placeholder="https://youtu.be/... ya direct .mp4 link">
+          <input type="url" name="video_url" id="videoUrl" placeholder="https://youtu.be/... ya direct .mp4 link" autocomplete="off">
+          <div class="input-actions">
+            <button type="button" id="pasteUrlBtn" class="mini-btn" aria-label="Paste URL">Paste</button>
+            <button type="button" id="clearUrlBtn" class="mini-btn hidden" aria-label="Clear URL">✕</button>
+          </div>
         </div>
-        <small class="hint">YouTube podcast link ya koi direct video link chalega.</small>
+        <small class="hint">YouTube podcast link ya koi direct video link (.mp4/.mov/.webm) chalega.</small>
       </div>
 
       <div id="fileSection" class="field" style="display:none;">
-        <label class="file-drop" for="videoFile">
+        <label class="file-drop" id="fileDropZone" for="videoFile">
           <input type="file" name="video" id="videoFile" accept="video/*">
           <span class="file-drop-icon">📤</span>
           <span class="file-drop-text">
-            <span id="fileLabel">Video file select karein</span>
-            <small>MP4, MOV, MKV, AVI, WEBM — max 500 MB</small>
+            <span id="fileLabel">Video file select karein ya drag & drop karein</span>
+            <small id="fileMeta">MP4, MOV, MKV, AVI, WEBM — max {{ max_mb or 500 }} MB</small>
           </span>
         </label>
       </div>
 
       <!-- Mode -->
-      <div class="field">
-        <label class="field-label">2. Kya banayein?</label>
+      <fieldset class="field fieldset-clean">
+        <legend class="field-label">2. Kya banayein?</legend>
         <div class="mode-grid">
           <label class="mode-card active">
             <input type="radio" name="mode" value="auto" checked>
@@ -85,10 +94,10 @@
             <input type="radio" name="mode" value="single">
             <span class="mode-icon">🎬</span>
             <span class="mode-title">Single Reel</span>
-            <span class="mode-desc">Shuru se ek reel, manual duration</span>
+            <span class="mode-desc">Apna start time & manual duration</span>
           </label>
         </div>
-      </div>
+      </fieldset>
 
       <!-- Auto settings -->
       <div id="autoSection" class="field">
@@ -110,28 +119,43 @@
           <label class="pill"><input type="radio" name="clip_len" value="45"><span>45 sec</span></label>
           <label class="pill"><input type="radio" name="clip_len" value="60"><span>60 sec</span></label>
         </div>
-        <small class="hint">Audio energy analysis se sabse loud/interesting moments par shorts cut honge.</small>
+        <small class="hint">Audio energy analysis se sabse interesting moments par shorts cut honge.</small>
       </div>
 
       <!-- Single settings -->
       <div id="singleSection" class="field" style="display:none;">
         <div class="field-label">3. Reel settings</div>
-        <div class="sub-label">Duration (second mein, khali = max 120 sec)</div>
-        <input type="number" name="duration" id="duration" placeholder="60" min="5" max="120">
+        <div class="form-row">
+          <div>
+            <label class="sub-label" for="startTime">Start time (sec)</label>
+            <input type="number" name="start_time" id="startTime" placeholder="0" min="0" step="1" value="0">
+          </div>
+          <div>
+            <label class="sub-label" for="duration">Duration (max 120s)</label>
+            <input type="number" name="duration" id="duration" placeholder="60" min="5" max="120">
+          </div>
+        </div>
+        <small class="hint">Duration khali chhodne par max 120 sec tak cut hoga.</small>
       </div>
 
       <div class="field">
         <label class="field-label" for="title">4. Title / Caption <span class="opt">(optional)</span></label>
-        <input type="text" name="title" id="title" placeholder="Video par overlay hone wala title" maxlength="60">
+        <input type="text" name="title" id="title" placeholder="Video par overlay hone wala title (Hindi/English)" maxlength="80">
+      </div>
+
+      <div class="field">
+        <label class="field-label" for="watermark">5. Watermark / Handle <span class="opt">(optional)</span></label>
+        <input type="text" name="watermark" id="watermark" placeholder="@YourChannel — har reel ke corner par dikhega" maxlength="40" autocomplete="off">
+        <small class="hint">Aapka naam ya channel handle har short ke top-left corner par chip ke roop mein overlay hoga.</small>
       </div>
 
       <div class="switch-row">
         <div>
           <div class="switch-title">🌫️ Blur Background</div>
-          <div class="switch-desc">9:16 frame ke sides blur se bharenge</div>
+          <div class="switch-desc">On: blur sides · Off: center crop 9:16</div>
         </div>
         <label class="switch">
-          <input type="checkbox" name="add_blur" id="add_blur" checked>
+          <input type="checkbox" name="add_blur" id="add_blur" checked aria-label="Blur Background">
           <span class="slider"></span>
         </label>
       </div>
@@ -139,21 +163,24 @@
       <button type="submit" id="submitBtn" class="btn btn-primary">✂️ Auto Shorts Banaye</button>
     </form>
 
-    <div id="resultArea" class="hidden"></div>
+    <div id="resultArea" class="hidden" aria-live="polite"></div>
   </div>
 
   {% if recent %}
   <section>
     <div class="section-head">
       <h2>🕒 Recent Shorts</h2>
-      <a href="/gallery" class="link">Sab dekhein →</a>
+      <a href="/gallery" class="link">Sab dekhein ({{ total }}) →</a>
     </div>
     <div class="reel-list">
       {% for reel in recent %}
       <div class="reel-card">
-        <video class="reel-video" src="{{ reel.preview_url }}" controls playsinline preload="metadata"></video>
+        <div class="video-wrap">
+          <video class="reel-video" src="{{ reel.preview_url }}" controls playsinline preload="metadata"></video>
+          {% if reel.duration %}<span class="dur-badge">{{ reel.duration|round|int }}s</span>{% endif %}
+        </div>
         <div class="reel-card-info">
-          <div class="reel-card-title">{{ reel.name.replace('_reel', '').replace('_short1', ' Short 1').replace('_short', ' Short ') }}</div>
+          <div class="reel-card-title" title="{{ reel.display_name }}">{{ reel.display_name }}</div>
           <div class="reel-meta">{{ reel.size_mb }} MB • {{ reel.created }}</div>
           <a href="{{ reel.download_url }}" download class="btn btn-sm btn-primary">⬇️ Download</a>
         </div>
@@ -166,16 +193,30 @@
   <div class="card info-card" style="margin-top:1.5rem;">
     <h2>💡 Kaise Kaam Karta Hai</h2>
     <ul>
-      <li><strong>Auto Shorts:</strong> Audio ki loudness aur energy dynamics analyze karke sabse interesting moments dhoondhe jaate hain, phir har moment ka 9:16 vertical short ban jaata hai.</li>
-      <li><strong>Single Reel:</strong> Video ke shuru se ek hi reel — duration aap choose karo.</li>
-      <li>Har short alag-alag download ho sakta hai; sab Gallery mein bhi save rehte hain.</li>
-      <li><strong>File upload</strong> aur <strong>YouTube/link</strong> dono support hain.</li>
+      <li><strong>Auto Shorts:</strong> Audio ki loudness aur energy dynamics analyze karke best moments dhoondhe jaate hain. (No-audio video par evenly spaced cuts milte hain.)</li>
+      <li><strong>Single Reel:</strong> Start time aur duration aap khud choose karo (up to 120 sec).</li>
+      <li>Title, <strong>Watermark</strong> aur <strong>Blur/Crop</strong> dono modes mein Hindi + English font ke saath kaam karte hain.</li>
+      <li>Page refresh karne par bhi active job ka progress auto-resume hota hai.</li>
     </ul>
-    <p class="warning"><strong>Note:</strong> Sirf apni ya authorized content upload karein. Copyrighted content (dusron ke podcast/documentary) download karke reel banana illegal ho sakta hai. Highlights audio loudness se dhoondhe jaate hain — ye 100% accurate nahi hote, shorts check karke hi use karein.</p>
+    <p class="warning"><strong>Copyright Note:</strong> Sirf apni ya authorized content upload karein. Copyrighted content (dusron ke podcast/documentary) download karke reel banana illegal ho sakta hai.</p>
   </div>
 
 </main>
 
+<footer class="footer">
+  <div class="footer-links">
+    <a href="/">Home</a>
+    <span>•</span>
+    <a href="/gallery">Gallery</a>
+    <span>•</span>
+    <a href="/health" target="_blank" rel="noopener">Status</a>
+  </div>
+  <p>ReelMaker — Local 9:16 Vertical Shorts Converter</p>
+</footer>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<script>window.REELMAKER_MAX_MB = {{ max_mb or 500 }};</script>
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>

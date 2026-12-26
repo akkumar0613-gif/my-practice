@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#060913">
+<title>{{ code }} — {{ heading }} | ReelMaker</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+
+<nav class="navbar">
+  <a href="/" class="brand">
+    <span class="brand-mark">🎬</span>
+    <span class="brand-text">Reel<span>Maker</span></span>
+  </a>
+  <a href="/gallery" class="nav-link">📁 Gallery</a>
+</nav>
+
+<main class="container">
+  <div class="card error-page-card">
+    <div class="error-code gradient-text">{{ code }}</div>
+    <h1>{{ heading }}</h1>
+    <p class="subtitle">{{ message }}</p>
+    <div class="error-page-actions">
+      <a href="/" class="btn btn-primary btn-sm">🏠 Home par jayein</a>
+      <a href="/gallery" class="btn btn-outline btn-sm">📁 Gallery dekhein</a>
+    </div>
+  </div>
+</main>
+
+</body>
+</html>

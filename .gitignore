@@ -3,3 +3,6 @@ reels/
 server.log
 __pycache__/
 *.pyc
+jobs.json
+reels_meta.json
+*.tmp

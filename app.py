@@ -3,25 +3,36 @@ import uuid
 import subprocess
 import threading
 import time
-import re
+import json
 import math
 import array
 import sys
 import glob
-import io
+import shutil
+import secrets
+import tempfile
+import textwrap
+import ipaddress
 import zipfile
 import urllib.request
 import urllib.parse
 from datetime import datetime
-from flask import Flask, render_template, request, jsonify, send_file, url_for, redirect
+from flask import (
+    Flask, render_template, request, jsonify,
+    send_file, url_for, redirect, after_this_request
+)
 from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
-app.secret_key = "reel-maker-secret-key"
+app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(24)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
 REEL_FOLDER = os.path.join(BASE_DIR, "reels")
+FONTS_DIR = os.path.join(BASE_DIR, "static", "fonts")
+JOBS_FILE = os.path.join(BASE_DIR, "jobs.json")
+META_FILE = os.path.join(BASE_DIR, "reels_meta.json")
+
 ALLOWED_EXTENSIONS = {
     "mp4", "mov", "avi", "mkv", "webm", "m4v", "flv", "wmv"
 }
@@ -30,27 +41,193 @@ MAX_SINGLE_SEC = 120  # max reel length in single mode
 MAX_CLIPS = 5
 MIN_CLIP_SEC = 8
 MAX_CLIP_SEC = 90
+MAX_TITLE_LEN = 80
+MAX_JOBS_KEEP = 100
+MAX_JOB_AGE_SEC = 7 * 24 * 3600
 OUT_W, OUT_H = 1080, 1920  # 9:16 vertical
+MIN_VALID_BYTES = 1024
+STARTED_AT = time.time()
+
+app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE_MB * 1024 * 1024
 
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(REEL_FOLDER, exist_ok=True)
 
-# In-memory job tracker (simple, no DB for phone)
 JOBS = {}
 JOBS_LOCK = threading.Lock()
+REEL_META = {}
+META_LOCK = threading.Lock()
+
+
+# ------------------- Persistence -------------------
+
+def _atomic_write_json(path, data):
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _prune_jobs_locked():
+    now = time.time()
+    stale = [
+        jid for jid, job in JOBS.items()
+        if now - float(job.get("created_ts") or now) > MAX_JOB_AGE_SEC
+    ]
+    for jid in stale:
+        JOBS.pop(jid, None)
+    if len(JOBS) > MAX_JOBS_KEEP:
+        ordered = sorted(
+            JOBS.items(),
+            key=lambda kv: float(kv[1].get("created_ts") or 0),
+            reverse=True,
+        )
+        keep_ids = {k for k, _ in ordered[:MAX_JOBS_KEEP]}
+        for jid in list(JOBS.keys()):
+            if jid not in keep_ids:
+                JOBS.pop(jid, None)
+
+
+def load_state():
+    global JOBS, REEL_META
+    if os.path.isfile(JOBS_FILE):
+        try:
+            with open(JOBS_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                changed = False
+                for jid, job in raw.items():
+                    if isinstance(job, dict) and job.get("status") in ("queued", "processing"):
+                        job["status"] = "error"
+                        job["error"] = "Server restart hone se job ruk gaya. Dobara try karein."
+                        job["message"] = job["error"]
+                        changed = True
+                JOBS = raw
+                if changed:
+                    _atomic_write_json(JOBS_FILE, JOBS)
+        except Exception as e:
+            print(f"[state] Failed to load jobs.json: {e}")
+
+    if os.path.isfile(META_FILE):
+        try:
+            with open(META_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                REEL_META = raw
+        except Exception as e:
+            print(f"[state] Failed to load reels_meta.json: {e}")
+
+
+def save_jobs():
+    with JOBS_LOCK:
+        _prune_jobs_locked()
+        snapshot = dict(JOBS)
+    try:
+        _atomic_write_json(JOBS_FILE, snapshot)
+    except Exception as e:
+        print(f"[state] Failed to save jobs.json: {e}")
+
+
+def set_reel_meta(filename, meta):
+    with META_LOCK:
+        REEL_META[filename] = meta
+        snapshot = dict(REEL_META)
+    try:
+        _atomic_write_json(META_FILE, snapshot)
+    except Exception as e:
+        print(f"[state] Failed to save reels_meta.json: {e}")
+
+
+def remove_reel_meta(filename):
+    with META_LOCK:
+        if filename not in REEL_META:
+            return
+        REEL_META.pop(filename, None)
+        snapshot = dict(REEL_META)
+    try:
+        _atomic_write_json(META_FILE, snapshot)
+    except Exception as e:
+        print(f"[state] Failed to update reels_meta.json: {e}")
+
+
+def clear_all_reel_meta():
+    with META_LOCK:
+        REEL_META.clear()
+    try:
+        _atomic_write_json(META_FILE, {})
+    except Exception as e:
+        print(f"[state] Failed to clear reels_meta.json: {e}")
+
+
+load_state()
 
 
 # ------------------- Helpers -------------------
+
+def wants_json_response():
+    path = request.path or ""
+    if (
+        path.startswith("/upload")
+        or path.startswith("/job/")
+        or path.startswith("/health")
+        or path.startswith("/delete")
+    ):
+        if request.headers.get("X-Requested-With") == "fetch":
+            return True
+        if path.startswith(("/upload", "/health")) or (
+            path.startswith("/job/") and not path.endswith("/zip")
+        ):
+            return True
+    accept = (request.headers.get("Accept") or "").lower()
+    return "application/json" in accept and "text/html" not in accept
+
 
 def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
-def update_job(job_id, **fields):
+def safe_upload_filename(raw_name):
+    """Preserve validated extension even when filename contains Hindi/Unicode."""
+    ext = raw_name.rsplit(".", 1)[1].lower() if "." in raw_name else "mp4"
+    if ext not in ALLOWED_EXTENSIONS:
+        ext = "mp4"
+    cleaned = secure_filename(raw_name)
+    stem = cleaned.rsplit(".", 1)[0] if "." in cleaned else cleaned
+    stem = stem.strip("._- ")[:60] or "video"
+    return f"{stem}.{ext}"
+
+
+def is_safe_public_url(url):
+    if not url or len(url) > 2048:
+        return False, "URL invalid ya bahut lamba hai."
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        return False, "URL format galat hai."
+    if parsed.scheme not in ("http", "https"):
+        return False, "Link http:// ya https:// se shuru hona chahiye."
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False, "URL mein valid domain nahi hai."
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return False, "Localhost / private links allowed nahi hain."
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False, "Private ya local IP links allowed nahi hain."
+    except ValueError:
+        # Hostname is a domain name, not a literal IP.
+        pass
+    return True, ""
+
+
+def update_job(job_id, persist=True, **fields):
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if job is not None:
             job.update(fields)
+    if persist:
+        save_jobs()
 
 
 def get_video_duration(filepath):
@@ -64,18 +241,22 @@ def get_video_duration(filepath):
             ],
             capture_output=True, text=True, timeout=30
         )
-        return float(result.stdout.strip())
+        val = float((result.stdout or "").strip())
+        return val if math.isfinite(val) and val > 0 else 0.0
     except Exception:
         return 0.0
 
 
-def pick_font():
-    """Find a font that supports Hindi (Devanagari) + Latin."""
-    candidates = [
+def pick_font(bold=False):
+    """Pick a font that supports both Latin + Hindi (Devanagari) in one file.
+    Bundled Hind fonts cover mixed text like 'पॉडकास्ट Shorts #1' and '@Handle'.
+    """
+    local = ["Hind-Medium.ttf", "Hind-Regular.ttf"] if bold else ["Hind-Regular.ttf", "Hind-Medium.ttf"]
+    candidates = [os.path.join(FONTS_DIR, name) for name in local] + [
         "/system/fonts/MiSansDevanagariVF.ttf",
         "/product/fonts/MiSansDevanagariVF.ttf",
+        "/system/fonts/NotoSansDevanagari-VF.ttf",
         os.path.join(os.path.expanduser("~"), "..", "usr", "share", "fonts", "TTF", "DejaVuSans.ttf"),
-        "/system/fonts/NotoSansDevanagari-Regular.ttf",
     ]
     for p in candidates:
         if os.path.isfile(p) and os.access(p, os.R_OK):
@@ -83,11 +264,27 @@ def pick_font():
     return None
 
 
-def escape_drawtext(text):
-    text = " ".join(str(text).split())
-    text = text.replace("\\", "\\\\").replace("'", "\\'")
-    text = text.replace(":", "\\:").replace("%", "\\%")
-    return text
+def escape_filter_path(path):
+    """Escape a file path for FFmpeg filter option values."""
+    return (
+        str(path)
+        .replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+        .replace(",", "\\,")
+    )
+
+
+def wrap_title(title, width=28, max_lines=3):
+    clean = " ".join(str(title or "").split())[:MAX_TITLE_LEN]
+    if not clean:
+        return ""
+    lines = textwrap.wrap(clean, width=width, break_long_words=True)
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        if len(lines[-1]) > 3:
+            lines[-1] = lines[-1][:-1].rstrip() + "…"
+    return "\n".join(lines)
 
 
 def build_blur_bg_filter(out_w=OUT_W, out_h=OUT_H):
@@ -102,50 +299,107 @@ def build_blur_bg_filter(out_w=OUT_W, out_h=OUT_H):
     ).format(ow=out_w, oh=out_h)
 
 
-def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, add_blur=True):
-    """Cut [start, start+clip_duration] and convert to vertical 9:16 reel."""
-    cmd = [
-        "ffmpeg", "-y",
-        "-ss", f"{max(0.0, float(start)):.3f}",
-        "-i", input_path,
-        "-t", f"{max(0.1, float(clip_duration)):.3f}",
-    ]
+def build_drawtext_filter(textfile_path, fontsize=44):
+    font = pick_font(bold=True)
+    font_opt = f"fontfile='{escape_filter_path(font)}':" if font else ""
+    tpath = escape_filter_path(textfile_path)
+    return (
+        f"drawtext=textfile='{tpath}':expansion=none:{font_opt}"
+        f"fontcolor=white:fontsize={fontsize}:line_spacing=10:"
+        "text_align=C:x=(w-text_w)/2:y=h-max(160\\,text_h+110):"
+        "box=1:boxcolor=black@0.62:boxborderw=14"
+    )
 
-    if add_blur:
-        vf = build_blur_bg_filter(OUT_W, OUT_H)
-        final_map = "[outv]"
-        if title:
-            safe = escape_drawtext(title)
-            font = pick_font()
-            font_opt = f"fontfile='{font}':" if font else ""
-            vf += (
-                f";[outv]drawtext=text='{safe}':{font_opt}fontcolor=white:fontsize=42:"
-                "x=(w-text_w)/2:y=h-160:box=1:boxcolor=black@0.6:boxborderw=12[final]"
-            )
-            final_map = "[final]"
-        cmd += ["-filter_complex", vf, "-map", final_map]
-    else:
-        cmd += [
-            "-vf",
-            "crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)/2':y='(ih-oh)/2',"
-            f"scale={OUT_W}:{OUT_H}",
-            "-map", "0:v",
+
+def build_watermark_filter(textfile_path, fontsize=32):
+    """Small branded handle overlay in the top-left corner of the reel."""
+    font = pick_font(bold=False)
+    font_opt = f"fontfile='{escape_filter_path(font)}':" if font else ""
+    tpath = escape_filter_path(textfile_path)
+    return (
+        f"drawtext=textfile='{tpath}':expansion=none:{font_opt}"
+        f"fontcolor=white@0.9:fontsize={fontsize}:"
+        "x=40:y=56:"
+        "box=1:boxcolor=black@0.42:boxborderw=10"
+    )
+
+
+def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, add_blur=True, watermark=None):
+    """Cut [start, start+clip_duration] and convert to vertical 9:16 reel atomically."""
+    tmp_out = f"{output_path}.tmp.mp4"
+    textfile_path = None
+    watermark_path = None
+    try:
+        wrapped = wrap_title(title) if title else ""
+        if wrapped:
+            fd, textfile_path = tempfile.mkstemp(prefix="rm_title_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8") as tf:
+                tf.write(wrapped)
+
+        wm_text = " ".join(str(watermark or "").split())[:40]
+        if wm_text:
+            fd, watermark_path = tempfile.mkstemp(prefix="rm_wm_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8") as tf:
+                tf.write(wm_text)
+
+        cmd = [
+            "ffmpeg", "-y",
+            "-ss", f"{max(0.0, float(start)):.3f}",
+            "-i", input_path,
+            "-t", f"{max(0.1, float(clip_duration)):.3f}",
         ]
 
-    cmd += [
-        "-map", "0:a?",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
-        "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart",
-        output_path,
-    ]
+        if add_blur:
+            vf = build_blur_bg_filter(OUT_W, OUT_H)
+            cur_label = "[outv]"
+            if textfile_path:
+                vf += f";{cur_label}{build_drawtext_filter(textfile_path)}[withtitle]"
+                cur_label = "[withtitle]"
+            if watermark_path:
+                vf += f";{cur_label}{build_watermark_filter(watermark_path)}[withwm]"
+                cur_label = "[withwm]"
+            cmd += ["-filter_complex", vf, "-map", cur_label]
+        else:
+            vf = (
+                "crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)/2':y='(ih-oh)/2',"
+                f"scale={OUT_W}:{OUT_H}"
+            )
+            if textfile_path:
+                vf += f",{build_drawtext_filter(textfile_path)}"
+            if watermark_path:
+                vf += f",{build_watermark_filter(watermark_path)}"
+            cmd += ["-vf", vf, "-map", "0:v"]
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-    if proc.returncode != 0:
-        raise Exception(f"FFmpeg error: {proc.stderr[-400:]}")
-    if not os.path.exists(output_path) or os.path.getsize(output_path) < 512:
-        raise Exception("FFmpeg output file nahi bana")
-    return output_path
+        cmd += [
+            "-map", "0:a?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart",
+            tmp_out,
+        ]
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        if proc.returncode != 0:
+            raise Exception(f"FFmpeg error: {proc.stderr[-400:]}")
+        if not os.path.exists(tmp_out) or os.path.getsize(tmp_out) < MIN_VALID_BYTES:
+            raise Exception("FFmpeg output file valid nahi bana")
+        os.replace(tmp_out, output_path)
+        return output_path
+    except Exception:
+        if os.path.exists(tmp_out):
+            try:
+                os.remove(tmp_out)
+            except Exception:
+                pass
+        raise
+    finally:
+        for tmp_file in (textfile_path, watermark_path):
+            if tmp_file and os.path.exists(tmp_file):
+                try:
+                    os.remove(tmp_file)
+                except Exception:
+                    pass
 
 
 # ------------------- Audio analysis for auto highlights -------------------
@@ -175,15 +429,30 @@ def analyze_audio_energy(input_path, frame_seconds=0.5, sample_rate=8000):
             n = len(arr)
             if n == 0:
                 break
-            total = sum(map(lambda v: v * v, arr))
+            total = sum(v * v for v in arr)
             rms = math.sqrt(total / n) / 32768.0
             energies.append(rms)
     finally:
         try:
-            proc.stdout.close()
+            if proc.stdout:
+                proc.stdout.close()
         finally:
             proc.wait()
     return energies, frame_seconds
+
+
+def _evenly_spaced_clips(total_duration, clip_len, num_clips):
+    """Fallback clip picker when audio track is missing or silent."""
+    if total_duration <= 0:
+        return [(0.0, 1.0)]
+    actual_len = min(clip_len, total_duration)
+    max_possible = max(1, int(total_duration // max(3.0, actual_len)))
+    count = min(num_clips, max_possible)
+    if count <= 1:
+        return [(0.0, round(actual_len, 2))]
+    usable_span = max(0.0, total_duration - actual_len)
+    step = usable_span / (count - 1) if count > 1 else 0.0
+    return [(round(i * step, 2), round(actual_len, 2)) for i in range(count)]
 
 
 def find_highlights(energies, frame_sec, total_duration, clip_len, num_clips):
@@ -194,13 +463,16 @@ def find_highlights(energies, frame_sec, total_duration, clip_len, num_clips):
     """
     n = len(energies)
     if n == 0 or total_duration <= 0:
-        return [(0.0, round(min(clip_len, max(total_duration, 1.0)), 2))]
+        return _evenly_spaced_clips(total_duration, clip_len, num_clips)
 
     win = max(1, int(round(clip_len / frame_sec)))
     if n <= win + 4:
         return [(0.0, round(min(total_duration, clip_len), 2))]
 
-    max_e = max(energies) or 1.0
+    max_e = max(energies) or 0.0
+    if max_e <= 1e-5:
+        return _evenly_spaced_clips(total_duration, clip_len, num_clips)
+
     sil_thresh = max_e * 0.02
     logs = [math.log(e + 1e-4) for e in energies]
 
@@ -210,7 +482,6 @@ def find_highlights(energies, frame_sec, total_duration, clip_len, num_clips):
         pre[i + 1] = pre[i] + v
         pre2[i + 1] = pre2[i] + v * v
 
-    # skip intro / outro a bit (up to 8s or 2% of video)
     margin_frames = int(min(8.0, max(2.0, total_duration * 0.02)) / frame_sec)
     latest_start = n - win
     start_lo = min(margin_frames, max(0, latest_start))
@@ -227,7 +498,6 @@ def find_highlights(energies, frame_sec, total_duration, clip_len, num_clips):
         var = max(0.0, (pre2[e] - pre2[s]) / L - mean * mean)
         std = math.sqrt(var)
         sil = sum(1 for k in range(s, e) if energies[k] < sil_thresh) / L
-        # loud speech + dynamics (excited conversation) - silence penalty
         score = mean + 0.6 * std - 2.0 * sil
         candidates.append((score, s, e))
 
@@ -245,7 +515,6 @@ def find_highlights(energies, frame_sec, total_duration, clip_len, num_clips):
     if not chosen:
         chosen = [(0.0, start_lo, min(n, start_lo + win))]
 
-    # snap clip boundaries to nearby low-energy frames (pauses) to avoid mid-word cuts
     chosen.sort(key=lambda x: x[1])
     radius = max(1, int(round(1.0 / frame_sec)))
     refined = []
@@ -253,16 +522,10 @@ def find_highlights(energies, frame_sec, total_duration, clip_len, num_clips):
     for score, s, e in chosen:
         lo = max(prev_end + gap, s - radius)
         hi = min(n - 1, s + radius)
-        if hi >= lo:
-            s2 = min(range(lo, hi + 1), key=lambda k: energies[k])
-        else:
-            s2 = s
+        s2 = min(range(lo, hi + 1), key=lambda k: energies[k]) if hi >= lo else s
         e_lo = max(s2 + 1, e - radius)
         e_hi = min(n - 1, e + radius)
-        if e_hi >= e_lo:
-            e2 = min(range(e_lo, e_hi + 1), key=lambda k: energies[k]) + 1
-        else:
-            e2 = e
+        e2 = min(range(e_lo, e_hi + 1), key=lambda k: energies[k]) + 1 if e_hi >= e_lo else e
         if e2 - s2 < win - radius:
             e2 = min(n, s2 + win)
         prev_end = e2
@@ -276,7 +539,7 @@ def find_highlights(energies, frame_sec, total_duration, clip_len, num_clips):
             clips.append((round(start_sec, 2), round(dur_sec, 2)))
 
     if not clips:
-        clips = [(0.0, round(min(clip_len, total_duration), 2))]
+        clips = _evenly_spaced_clips(total_duration, clip_len, num_clips)
     return clips
 
 
@@ -291,15 +554,23 @@ def looks_like_direct_video_url(url):
         return False
 
 
+def _cleanup_prefix(prefix):
+    for f in glob.glob(glob.escape(prefix) + "*"):
+        try:
+            if os.path.isfile(f):
+                os.remove(f)
+        except Exception:
+            pass
+
+
 def download_from_url(url, base_noext, max_height=480):
     """
     Download video from a URL.
-    - yt-dlp for YouTube / social sites (needs node JS runtime for YouTube)
+    - yt-dlp for YouTube / social sites (uses node JS runtime if available)
     - urllib fallback for direct video file links
     Returns (filepath, title).
     """
     title = ""
-    # 1) yt-dlp
     try:
         import yt_dlp
         ydl_opts = {
@@ -330,21 +601,22 @@ def download_from_url(url, base_noext, max_height=480):
         ]
         if files:
             files.sort(key=lambda f: (not f.endswith(".mp4"), -os.path.getsize(f)))
-            if os.path.getsize(files[0]) > 1024:
+            if os.path.getsize(files[0]) > MIN_VALID_BYTES:
                 return files[0], title
     except Exception as e:
         print(f"[download] yt-dlp failed: {e}")
 
-    # 2) Fallback: direct media link
     if not looks_like_direct_video_url(url):
         raise Exception(
             "Link se video download nahi ho paya. YouTube link check karo "
             "ya direct .mp4 link daalo."
         )
 
+    out = base_noext + _ext_from_url(url)
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        out = base_noext + _ext_from_url(url)
+        total_bytes = 0
+        max_bytes = MAX_FILE_SIZE_MB * 1024 * 1024
         with urllib.request.urlopen(req, timeout=120) as response:
             ctype = (response.headers.get("Content-Type") or "").lower()
             if ctype and not ctype.startswith(("video/", "audio/", "application/octet-stream")):
@@ -354,10 +626,18 @@ def download_from_url(url, base_noext, max_height=480):
                     chunk = response.read(65536)
                     if not chunk:
                         break
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        raise Exception(f"Video {MAX_FILE_SIZE_MB} MB limit se bada hai")
                     f.write(chunk)
-        if os.path.exists(out) and os.path.getsize(out) > 1024:
+        if os.path.exists(out) and os.path.getsize(out) > MIN_VALID_BYTES:
             return out, ""
     except Exception as e:
+        if os.path.exists(out):
+            try:
+                os.remove(out)
+            except Exception:
+                pass
         raise Exception(f"Direct download fail: {e}")
 
     raise Exception("Video download nahi ho paya")
@@ -374,7 +654,7 @@ def _ext_from_url(url):
 # ------------------- Main job processing -------------------
 
 def run_job(job_id, source_path, source_title, mode, title, duration_str,
-            clip_len_str, num_clips_str, add_blur):
+            start_time_str, clip_len_str, num_clips_str, add_blur, watermark=""):
     """Process a downloaded/uploaded video into one reel or auto highlights."""
     try:
         update_job(job_id, status="processing", progress=15,
@@ -403,18 +683,26 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
             clips = find_highlights(energies, frame_sec, total_duration, clip_len, num_clips)
         else:
             try:
+                start_val = float(start_time_str) if start_time_str else 0.0
+            except (TypeError, ValueError):
+                start_val = 0.0
+            start_val = max(0.0, start_val)
+            if start_val >= total_duration - 1.0:
+                start_val = 0.0
+
+            remaining = max(1.0, total_duration - start_val)
+            try:
                 dur_val = float(duration_str) if duration_str else 0.0
             except (TypeError, ValueError):
                 dur_val = 0.0
             if dur_val > 0:
-                clip_dur = min(dur_val, MAX_SINGLE_SEC, total_duration)
+                clip_dur = min(dur_val, MAX_SINGLE_SEC, remaining)
             else:
-                clip_dur = min(total_duration, MAX_SINGLE_SEC)
-            clips = [(0.0, round(clip_dur, 2))]
+                clip_dur = min(remaining, MAX_SINGLE_SEC)
+            clips = [(round(start_val, 2), round(clip_dur, 2))]
 
-        base_title = (title or "").strip()
-        if not base_title and source_title:
-            base_title = source_title.strip()
+        base_title = " ".join((title or "").split())[:MAX_TITLE_LEN]
+        overlay_title = base_title or " ".join((source_title or "").split())[:MAX_TITLE_LEN]
 
         total_clips = len(clips)
         reels = []
@@ -425,20 +713,28 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
                 message=f"Short {idx + 1}/{total_clips} ban raha hai (ffmpeg)..."
                 if total_clips > 1 else "Reel ban raha hai (ffmpeg)..."
             )
-            if mode == "auto":
-                out_name = f"{job_id}_short{idx + 1}.mp4"
-            else:
-                out_name = f"{job_id}_reel.mp4"
+            out_name = f"{job_id}_short{idx + 1}.mp4" if mode == "auto" else f"{job_id}_reel.mp4"
             out_path = os.path.join(REEL_FOLDER, out_name)
 
-            clip_title = base_title
+            clip_title = overlay_title
             if clip_title and total_clips > 1:
-                clip_title = f"{clip_title[:30]} #{idx + 1}"
+                clip_title = f"{clip_title[:45].rstrip()} #{idx + 1}"
 
-            run_ffmpeg_reel(source_path, out_path, start, dur, clip_title, add_blur)
+            run_ffmpeg_reel(source_path, out_path, start, dur, clip_title, add_blur, watermark)
+
+            display_name = clip_title or (f"Short #{idx + 1}" if mode == "auto" else "Single Reel")
+            set_reel_meta(out_name, {
+                "title": display_name,
+                "duration": round(dur, 1),
+                "start": round(start, 1),
+                "mode": mode,
+                "job_id": job_id,
+                "watermark": watermark,
+            })
 
             reel = {
                 "file": out_name,
+                "title": display_name,
                 "url": f"/preview/{out_name}",
                 "download_url": f"/reels/{out_name}",
                 "start": start,
@@ -451,9 +747,7 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
         if not reels:
             raise Exception("Koi reel generate nahi hui")
 
-        done_msg = (
-            f"{len(reels)} shorts taiyar hain!" if len(reels) > 1 else "Reel taiyar hai!"
-        )
+        done_msg = f"{len(reels)} shorts taiyar hain!" if len(reels) > 1 else "Reel taiyar hai!"
         update_job(
             job_id, status="done", progress=100, message=done_msg,
             reels=reels, output_file=reels[0]["file"],
@@ -462,7 +756,6 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
     except Exception as e:
         update_job(job_id, status="error", message=str(e), error=str(e))
     finally:
-        # source video ab zaroorat nahi - storage bachao
         try:
             if source_path and os.path.exists(source_path):
                 os.remove(source_path)
@@ -470,22 +763,34 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
             pass
 
 
-def start_url_job(job_id, url, mode, title, duration, clip_len, num_clips, add_blur):
+def start_url_job(job_id, url, mode, title, duration, start_time, clip_len, num_clips, add_blur, watermark=""):
+    base = os.path.join(UPLOAD_FOLDER, f"{job_id}_src")
     source_path = None
     try:
         update_job(job_id, status="processing", progress=5,
                    message="Video download ho raha hai (YouTube/link)...")
-        base = os.path.join(UPLOAD_FOLDER, f"{job_id}_src")
         source_path, video_title = download_from_url(url, base)
         update_job(job_id, progress=15,
                    message="Download complete! Ab process ho raha hai...")
         run_job(job_id, source_path, video_title, mode, title, duration,
-                clip_len, num_clips, add_blur)
+                start_time, clip_len, num_clips, add_blur, watermark)
     except Exception as e:
         update_job(job_id, status="error", message=str(e), error=str(e))
+    finally:
+        _cleanup_prefix(base)
 
 
 # ------------------- Gallery -------------------
+
+def _fallback_display_name(fname):
+    stem = fname.rsplit(".", 1)[0]
+    if "_short" in stem:
+        parts = stem.split("_short", 1)
+        return f"Short #{parts[1]} ({parts[0][:6]})"
+    if stem.endswith("_reel"):
+        return f"Reel ({stem[:-5][:6]})"
+    return stem
+
 
 def list_reels():
     reels = []
@@ -493,19 +798,31 @@ def list_reels():
         return reels
     files = []
     for fname in os.listdir(REEL_FOLDER):
+        if fname.endswith(".tmp.mp4") or ".tmp." in fname:
+            continue
         fpath = os.path.join(REEL_FOLDER, fname)
         if not os.path.isfile(fpath):
             continue
         ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
         if ext not in ALLOWED_EXTENSIONS:
             continue
-        files.append((os.path.getmtime(fpath), fname, fpath))
-    files.sort(reverse=True)
-    for mtime, fname, fpath in files:
         stat = os.stat(fpath)
+        if stat.st_size < MIN_VALID_BYTES:
+            continue
+        files.append((stat.st_mtime, stat.st_size, fname))
+    files.sort(reverse=True)
+    with META_LOCK:
+        meta_copy = dict(REEL_META)
+    for mtime, size_bytes, fname in files:
+        meta = meta_copy.get(fname) or {}
         reels.append({
             "name": fname,
-            "size_mb": round(stat.st_size / (1024 * 1024), 2),
+            "display_name": meta.get("title") or _fallback_display_name(fname),
+            "duration": meta.get("duration"),
+            "start": meta.get("start"),
+            "size_mb": round(size_bytes / (1024 * 1024), 2),
+            "size_bytes": size_bytes,
+            "mtime": int(mtime),
             "created": datetime.fromtimestamp(mtime).strftime("%d %b %Y, %I:%M %p"),
             "preview_url": url_for("preview_reel", filename=fname),
             "download_url": url_for("download_reel", filename=fname),
@@ -513,12 +830,114 @@ def list_reels():
     return reels
 
 
+def _resolve_reel_path(filename):
+    safe = os.path.basename(filename or "")
+    if not safe or safe != filename or not allowed_file(safe):
+        return None, None
+    fpath = os.path.join(REEL_FOLDER, safe)
+    if not os.path.isfile(fpath) or os.path.getsize(fpath) < MIN_VALID_BYTES:
+        return None, None
+    return safe, fpath
+
+
+def _send_zip_of_reels(filenames, download_name):
+    """Build a ZIP from validated reel filenames and stream it with auto-cleanup.
+    Returns (response, added_count); response is None when nothing valid was added.
+    """
+    fd, zip_path = tempfile.mkstemp(prefix="reels_zip_", suffix=".zip")
+    os.close(fd)
+    added = 0
+    try:
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
+            seen = set()
+            for name in filenames:
+                safe, fpath = _resolve_reel_path(name)
+                if fpath and safe not in seen:
+                    zf.write(fpath, arcname=safe)
+                    seen.add(safe)
+                    added += 1
+        if added == 0:
+            os.remove(zip_path)
+            return None, 0
+    except Exception:
+        if os.path.exists(zip_path):
+            os.remove(zip_path)
+        raise
+
+    @after_this_request
+    def _cleanup(response):
+        try:
+            if os.path.exists(zip_path):
+                os.remove(zip_path)
+        except Exception:
+            pass
+        return response
+
+    resp = send_file(
+        zip_path, mimetype="application/zip", as_attachment=True,
+        download_name=download_name,
+    )
+    return resp, added
+
+
+# ------------------- Error handlers -------------------
+
+@app.errorhandler(404)
+def handle_404(e):
+    if wants_json_response():
+        return jsonify({"error": "Resource nahi mila"}), 404
+    return render_template(
+        "error.html", code=404,
+        heading="Page nahi mila",
+        message="Jo page ya reel aap dhoondh rahe hain wo exist nahi karta ya delete ho chuka hai."
+    ), 404
+
+
+@app.errorhandler(413)
+def handle_413(e):
+    msg = f"File size {MAX_FILE_SIZE_MB} MB limit se badi hai."
+    if wants_json_response():
+        return jsonify({"error": msg}), 413
+    return render_template("error.html", code=413, heading="File bahut badi hai", message=msg), 413
+
+
+@app.errorhandler(500)
+def handle_500(e):
+    if wants_json_response():
+        return jsonify({"error": "Server error aaya, please dobara try karein."}), 500
+    return render_template(
+        "error.html", code=500,
+        heading="Server Error",
+        message="Kuch unexpected problem aa gayi. Thodi der baad dobara try karein."
+    ), 500
+
+
 # ------------------- Routes -------------------
+
+@app.route("/health")
+def health():
+    ytdlp_ok = False
+    try:
+        import yt_dlp  # noqa: F401
+        ytdlp_ok = True
+    except Exception:
+        pass
+    return jsonify({
+        "status": "ok",
+        "uptime_sec": int(time.time() - STARTED_AT),
+        "ffmpeg": bool(shutil.which("ffmpeg")),
+        "ffprobe": bool(shutil.which("ffprobe")),
+        "yt_dlp": ytdlp_ok,
+        "font": bool(pick_font()),
+        "reels": len(list_reels()),
+        "max_file_mb": MAX_FILE_SIZE_MB,
+    })
+
 
 @app.route("/")
 def index():
     reels = list_reels()
-    return render_template("index.html", recent=reels[:3], total=len(reels))
+    return render_template("index.html", recent=reels[:4], total=len(reels), max_mb=MAX_FILE_SIZE_MB)
 
 
 @app.route("/upload", methods=["POST"])
@@ -530,23 +949,25 @@ def upload():
     payload = request.get_json(silent=True) or {}
     url = (request.form.get("video_url") or payload.get("video_url") or "").strip()
 
-    mode = (request.form.get("mode") or payload.get("mode") or "single").strip()
+    mode = (request.form.get("mode") or payload.get("mode") or "auto").strip()
     if mode not in ("single", "auto"):
-        mode = "single"
-    title = (request.form.get("title") or payload.get("title") or "").strip()
+        mode = "auto"
+    title = " ".join((request.form.get("title") or payload.get("title") or "").split())[:MAX_TITLE_LEN]
     duration = (request.form.get("duration") or payload.get("duration") or "").strip()
+    start_time = (request.form.get("start_time") or payload.get("start_time") or "0").strip()
     clip_len = (request.form.get("clip_len") or payload.get("clip_len") or "30").strip()
     num_clips = (request.form.get("num_clips") or payload.get("num_clips") or "3").strip()
-    add_blur = (request.form.get("add_blur") or payload.get("add_blur") or "true")
+    watermark = " ".join((request.form.get("watermark") or payload.get("watermark") or "").split())[:40]
+    add_blur = (request.form.get("add_blur") if "add_blur" in request.form else payload.get("add_blur", "true"))
     add_blur = str(add_blur).lower() in ("true", "1", "on", "yes")
 
     job_id = str(uuid.uuid4())[:8]
 
     if has_file:
         if not allowed_file(file.filename):
-            return jsonify({"error": "Ye file format supported nahi hai"}), 400
+            return jsonify({"error": "Ye file format supported nahi hai (MP4, MOV, MKV, AVI, WEBM chalega)."}), 400
 
-        safe_name = secure_filename(file.filename)
+        safe_name = safe_upload_filename(file.filename)
         input_path = os.path.join(UPLOAD_FOLDER, f"{job_id}_{safe_name}")
         file.save(input_path)
 
@@ -557,24 +978,26 @@ def upload():
                 "input_file": safe_name, "output_file": None,
                 "reels": [], "error": None, "mode": mode,
                 "title": title,
+                "created_ts": time.time(),
                 "created_at": datetime.now().strftime("%d %b %Y, %I:%M %p"),
                 "is_url": False,
             }
+        save_jobs()
 
         t = threading.Thread(
             target=run_job,
             args=(job_id, input_path, "", mode, title, duration,
-                  clip_len, num_clips, add_blur),
+                  start_time, clip_len, num_clips, add_blur, watermark),
             daemon=True,
         )
         t.start()
         return jsonify({"job_id": job_id, "status": "queued"})
 
-    # URL mode
     if not url:
         return jsonify({"error": "Koi video file ya link nahi mila"}), 400
-    if not url.startswith(("http://", "https://")):
-        return jsonify({"error": "Link http:// ya https:// se shuru hona chahiye"}), 400
+    ok, err = is_safe_public_url(url)
+    if not ok:
+        return jsonify({"error": err}), 400
 
     with JOBS_LOCK:
         JOBS[job_id] = {
@@ -583,13 +1006,15 @@ def upload():
             "input_file": url, "output_file": None,
             "reels": [], "error": None, "mode": mode,
             "title": title,
+            "created_ts": time.time(),
             "created_at": datetime.now().strftime("%d %b %Y, %I:%M %p"),
             "is_url": True,
         }
+    save_jobs()
 
     t = threading.Thread(
         target=start_url_job,
-        args=(job_id, url, mode, title, duration, clip_len, num_clips, add_blur),
+        args=(job_id, url, mode, title, duration, start_time, clip_len, num_clips, add_blur, watermark),
         daemon=True,
     )
     t.start()
@@ -601,8 +1026,8 @@ def job_status(job_id):
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if not job:
-            return jsonify({"error": "Job nahi mila"}), 404
-        return jsonify(job)
+            return jsonify({"error": "Job nahi mila (expire ho gaya ya delete ho gaya)."}), 404
+        return jsonify(dict(job))
 
 
 @app.route("/gallery")
@@ -615,50 +1040,96 @@ def gallery():
 @app.route("/preview/<filename>")
 def preview_reel(filename):
     """Stream reel inline for <video> preview."""
-    fpath = os.path.join(REEL_FOLDER, os.path.basename(filename))
-    if not os.path.isfile(fpath):
+    safe, fpath = _resolve_reel_path(filename)
+    if not fpath:
         return "File nahi mili", 404
-    return send_file(fpath, mimetype="video/mp4", conditional=True)
+    ext = safe.rsplit(".", 1)[-1].lower()
+    mime = "video/webm" if ext == "webm" else "video/mp4"
+    return send_file(fpath, mimetype=mime, conditional=True)
 
 
 @app.route("/reels/<filename>")
 def download_reel(filename):
-    fpath = os.path.join(REEL_FOLDER, os.path.basename(filename))
-    if not os.path.isfile(fpath):
+    _, fpath = _resolve_reel_path(filename)
+    if not fpath:
         return "File nahi mili", 404
     return send_file(fpath, as_attachment=True)
 
 
 @app.route("/job/<job_id>/zip")
 def download_job_zip(job_id):
-    """Download all shorts of a job as a single ZIP."""
+    """Download all shorts of a job as a single ZIP using a temp disk file."""
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         reels = list(job.get("reels") or []) if job else []
     if not reels:
         return "Koi reel nahi mila", 404
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
-        for r in reels:
-            fname = os.path.basename(r["file"])
-            fpath = os.path.join(REEL_FOLDER, fname)
-            if os.path.isfile(fpath):
-                zf.write(fpath, arcname=fname)
-    buf.seek(0)
-    return send_file(
-        buf, mimetype="application/zip", as_attachment=True,
-        download_name=f"shorts_{job_id}.zip",
+
+    resp, _ = _send_zip_of_reels(
+        [r.get("file", "") for r in reels], f"shorts_{job_id}.zip"
     )
+    if resp is None:
+        return "Koi valid reel file nahi mili", 404
+    return resp
+
+
+@app.route("/zip-selected", methods=["POST"])
+def download_selected_zip():
+    """Download user-selected reels from the gallery as a single ZIP."""
+    payload = request.get_json(silent=True) or {}
+    files = payload.get("files")
+    if not isinstance(files, list):
+        files = request.form.getlist("files")
+    files = [f for f in files if isinstance(f, str)][:200]
+    if not files:
+        return jsonify({"error": "Koi reel select nahi ki gayi."}), 400
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    resp, added = _send_zip_of_reels(files, f"reels_selected_{stamp}.zip")
+    if resp is None:
+        return jsonify({"error": "Koi valid reel file nahi mili."}), 404
+    return resp
 
 
 @app.route("/delete/<filename>", methods=["POST"])
 def delete_reel(filename):
-    fpath = os.path.join(REEL_FOLDER, os.path.basename(filename))
-    try:
-        if os.path.isfile(fpath):
+    safe, fpath = _resolve_reel_path(filename)
+    deleted = False
+    if fpath:
+        try:
             os.remove(fpath)
-    except Exception:
-        pass
+            remove_reel_meta(safe)
+            deleted = True
+        except Exception:
+            pass
+    if wants_json_response():
+        if not deleted:
+            return jsonify({"error": "Reel nahi mili"}), 404
+        reels = list_reels()
+        return jsonify({
+            "ok": True,
+            "deleted": safe,
+            "total": len(reels),
+            "total_mb": round(sum(r["size_mb"] for r in reels), 1),
+        })
+    return redirect(url_for("gallery"))
+
+
+@app.route("/delete-all", methods=["POST"])
+def delete_all_reels():
+    count = 0
+    if os.path.isdir(REEL_FOLDER):
+        for fname in os.listdir(REEL_FOLDER):
+            fpath = os.path.join(REEL_FOLDER, fname)
+            if os.path.isfile(fpath) and allowed_file(fname):
+                try:
+                    os.remove(fpath)
+                    count += 1
+                except Exception:
+                    pass
+    clear_all_reel_meta()
+    if wants_json_response():
+        return jsonify({"ok": True, "deleted": count, "total": 0, "total_mb": 0})
     return redirect(url_for("gallery"))
 
 
