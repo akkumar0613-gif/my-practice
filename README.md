@@ -27,6 +27,7 @@ Local **Flask + FFmpeg** web app jo YouTube podcasts, documentaries ya apni vide
 | ☑️ **Multi-select ZIP** | Gallery mein Select mode → reels choose karo → **ZIP Download**. Har job ke saare shorts ka ZIP bhi available. |
 | 🕒 **Recent Shorts** | Home page par latest shorts preview + download. |
 | 💾 **Persistent state** | Jobs `jobs.json` mein (max 100, 7 din), reels metadata `reels_meta.json` mein. Page refresh par active job auto-resume. |
+| 🧰 **Reel Toolkit** | `/toolkit` page par 20 curated GitHub repos (AI video, animation/3D, FFmpeg) — search + category filter, har card par description, "Reel use" tip aur GitHub link. Data `toolkit_repos.json` mein; JSON API `/api/toolkit`. |
 | 🛡️ **Safety** | Safe filename, path-traversal guards, URL scheme/private-host checks, 500 MB limit, atomic writes, custom 404/413/500 pages, Hindi-friendly error messages. |
 
 **Output format:** MP4, H.264 (`libx264`, veryfast, CRF 24, yuv420p) + AAC 128 kbps, `+faststart`, exactly **1080×1920**.
@@ -50,16 +51,19 @@ reel-maker/
 ├── app.py                  # Flask backend: routes, jobs, download, FFmpeg, audio analysis
 ├── run.sh                  # start | stop | restart | status | logs helper
 ├── requirements.txt        # pip dependencies
+├── toolkit_repos.json      # 20 curated GitHub repos (toolkit page data)
 ├── README.md               # ye file
 ├── AGENTS.md               # AI agents ke liye working guide + memory
 ├── templates/
 │   ├── index.html          # upload/link form, modes, recent shorts
 │   ├── gallery.html        # gallery with search/sort/select/share/delete
+│   ├── toolkit.html        # 20 GitHub repos — search + category filter
 │   └── error.html          # custom 404/413/500 page
 ├── static/
 │   ├── css/style.css       # premium dark theme + responsive + selection UI
 │   ├── js/app.js           # form logic, mode switching, range preview, polling
 │   ├── js/gallery.js       # search/sort/share/delete/clear-all/multi-select ZIP
+│   ├── js/toolkit.js       # toolkit search + category filter
 │   └── fonts/              # Hind-Regular.ttf, Hind-Medium.ttf, OFL.txt
 ├── tests/
 │   └── test_core.py        # unit tests for pure helpers (unittest)
@@ -134,13 +138,15 @@ Phir browser kholo: **http://127.0.0.1:8000** (Gallery: `/gallery`, Health: `/he
 | GET | `/job/<job_id>/zip` | Job ke saare reels ka ZIP |
 | POST | `/zip-selected` | JSON `{"files": ["a.mp4", ...]}` → selected reels ka ZIP (invalid names ignore/reject) |
 | GET | `/gallery` | Gallery page |
+| GET | `/toolkit` | Reel Toolkit page — 20 curated GitHub repos, search + category filter |
+| GET | `/api/toolkit` | JSON `{repos: [{id, name, url, category, description, reel_use}]}` |
 | GET | `/preview/<filename>` | Inline video streaming for `<video>` preview |
 | GET | `/reels/<filename>` | Force download attachment |
 | POST | `/delete/<filename>` | Delete one reel (`X-Requested-With: fetch` → JSON, warna redirect `/gallery`) |
 | POST | `/delete-all` | Delete all reels |
 | GET | `/health` | `{status, uptime_sec, ffmpeg, ffprobe, yt_dlp, font, reels, max_file_mb}` |
 
-**Limits:** `MAX_FILE_SIZE_MB=500`, `MAX_SINGLE_SEC=120`, auto `MAX_CLIPS=5`, `MAX_CLIP_SEC=90`,
+**Limits:** `MAX_FILE_SIZE_MB=500`, `MAX_SINGLE_SEC=120`, auto `MAX_CLIPS=5`, `MAX_CLIP_SEC=120`,
 range `MAX_RANGE_CLIPS=12`, `MAX_TITLE_LEN=80`, watermark 40 chars, `MAX_JOBS_KEEP=100`, job age 7 days.
 
 ---

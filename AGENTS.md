@@ -30,6 +30,8 @@ All features implemented, tested, committed & pushed. Latest commit at time of w
 9. **Multi-select ZIP** — Select mode checkboxes + ZIP of selected (`/zip-selected`); per-job ZIP (`/job/<id>/zip`).
 10. **Persistence/UX** — `jobs.json` (keep 100, 7 days), `reels_meta.json`, refresh-safe active job resume, custom 404/413/500, `/health`, safe-URL checks, atomic writes, upload 500 MB limit.
 11. **Fonts** — `static/fonts/Hind-Regular.ttf` + `Hind-Medium.ttf` (OFL, license file included).
+12. **Reel Toolkit (Dec 27)** — `/toolkit` page + `/api/toolkit` listing 20 curated GitHub repos from `toolkit_repos.json` (AI Video & Skills, Animation & 3D, Core Engine). Search + category filter (`static/js/toolkit.js`); nav links on home/gallery; 3 new unit tests. Source: Instagram @skipthesub_ai reel.
+13. **MAX_CLIP_SEC 90 → 120** (app.py working-tree change kept): range/single lengths UI already listed 120 sec.
 
 ### Tested Facts
 - YouTube podcast `https://youtu.be/4Vz6L8B73i4` (2h55m) → 3 auto shorts (~31s, 1080×1920), kept in `reels/ac57bb15_short1..3.mp4` as samples.
@@ -64,8 +66,9 @@ curl -s http://127.0.0.1:8000/health
 - Jobs: `JOBS` + `JOBS_LOCK`, `JOBS_FILE=jobs.json`, `META_FILE=reels_meta.json`, `update_job`, `save_jobs`, `run_job`, `start_url_job`. Modes: `auto` (`num_clips` 1–5, `clip_len` 15–60), `single` (`duration`, `start_time` sec), `range` (`range_start`, `range_end`, `clip_len` 8–120 clamped, max 12 cut reels).
 - Output names: auto `{job_id}_short{n}.mp4`, range `{job_id}_cut{n}.mp4`, single `{job_id}_reel.mp4`.
 - ZIP: `_send_zip_of_reels(filenames, download_name)` validates through `_resolve_reel_path`; temp zip cleanup via `after_this_request`.
-- Routes: `/`, `/upload`, `/job/<id>`, `/job/<id>/zip`, `/gallery`, `/preview/<file>`, `/reels/<file>`, `/zip-selected`, `/delete/<file>`, `/delete-all`, `/health`.
-- Frontend: `templates/index.html` + `static/js/app.js` (mode switching, `parseRangeTime`, `formatClock`, `updateRangePreview`, submit/Polling, resume via localStorage `reelmaker_active_job`); `templates/gallery.html` + `static/js/gallery.js` (filter/sort, select mode, multi-select ZIP, share, delete, clear-all); `templates/error.html`; `static/css/style.css`.
+- Routes: `/`, `/upload`, `/job/<id>`, `/job/<id>/zip`, `/gallery`, `/toolkit`, `/api/toolkit`, `/preview/<file>`, `/reels/<file>`, `/zip-selected`, `/delete/<file>`, `/delete-all`, `/health`.
+- Toolkit: `load_toolkit()` reads `toolkit_repos.json` (validates `https://github.com/` URLs); template `templates/toolkit.html` + `static/js/toolkit.js` (search + category filter).
+- Frontend: `templates/index.html` + `static/js/app.js` (mode switching, `parseRangeTime`, `formatClock`, `updateRangePreview`, submit/Polling, resume via localStorage `reelmaker_active_job`); `templates/gallery.html` + `static/js/gallery.js` (filter/sort, select mode, multi-select ZIP, share, delete, clear-all); `templates/toolkit.html` + `static/js/toolkit.js`; `templates/error.html`; `static/css/style.css`.
 
 ## 5. Conventions & Gotchas
 

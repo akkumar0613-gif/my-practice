@@ -1,0 +1,166 @@
+{
+  "title": "Reel Toolkit — 20 GitHub Repos",
+  "source": "Instagram @skipthesub_ai reel (saved 2026-12-27)",
+  "repos": [
+    {
+      "id": "hyperframes",
+      "name": "HyperFrames",
+      "url": "https://github.com/heygen-com/hyperframes",
+      "category": "AI Video & Skills",
+      "description": "HeyGen ka open-source AI video editor — HTML likho, MP4 render karo; Claude Code/Codex se footage edit ya video remake karo.",
+      "reel_use": "AI se scripted promo/reel banana"
+    },
+    {
+      "id": "gsap-skills",
+      "name": "GSAP Skills",
+      "url": "https://github.com/greensock/gsap-skills",
+      "category": "AI Video & Skills",
+      "description": "GSAP (GreenSock) ke official AI skills — coding agent ko animation patterns aur plugins sahi tarah use karna sikhate hain.",
+      "reel_use": "Text/logo motion graphics ke animation recipes"
+    },
+    {
+      "id": "mcp-for-blender",
+      "name": "Blender MCP",
+      "url": "https://github.com/ahujasid/mcp-for-blender",
+      "category": "AI Video & Skills",
+      "description": "Blender 3D ko LLM se control karne ka MCP plugin — scene banana, model edit karna, render karna.",
+      "reel_use": "3D intro/visuals generate karna"
+    },
+    {
+      "id": "video-shotcraft",
+      "name": "Video Shotcraft",
+      "url": "https://github.com/Vincentwei1021/video-shotcraft",
+      "category": "AI Video & Skills",
+      "description": "Claude Code/Codex ke liye AI video skill — Remotion se cinematic product promos, 124 shot recipe cards, beat sync aur CapCut export.",
+      "reel_use": "Product promo / shot-by-shot reel templates"
+    },
+    {
+      "id": "remotion-skills",
+      "name": "Remotion Skills",
+      "url": "https://github.com/remotion-dev/skills",
+      "category": "AI Video & Skills",
+      "description": "Remotion (React se video banane wala framework) ke official Agent Skills.",
+      "reel_use": "Code se programmatic reels/videos render karna"
+    },
+    {
+      "id": "threejs",
+      "name": "three.js",
+      "url": "https://github.com/mrdoob/three.js",
+      "category": "Animation & 3D",
+      "description": "JavaScript 3D library — browser me WebGL 3D scenes banane ka standard.",
+      "reel_use": "3D backgrounds aur motion visuals"
+    },
+    {
+      "id": "r3f",
+      "name": "React Three Fiber",
+      "url": "https://github.com/pmndrs/react-three-fiber",
+      "category": "Animation & 3D",
+      "description": "three.js ke liye React renderer — 3D scenes ko React components ki tarah likho.",
+      "reel_use": "React-based 3D motion graphics"
+    },
+    {
+      "id": "theatre",
+      "name": "Theatre.js",
+      "url": "https://github.com/theatre-js/theatre",
+      "category": "Animation & 3D",
+      "description": "Web ke liye motion design editor — timeline par 3D/web animations choreograph karo.",
+      "reel_use": "Choreographed 3D camera/text animation"
+    },
+    {
+      "id": "animejs",
+      "name": "Anime.js",
+      "url": "https://github.com/juliangarnier/anime",
+      "category": "Animation & 3D",
+      "description": "JavaScript animation engine — SVG, CSS aur DOM elements animate karta hai.",
+      "reel_use": "Smooth text/logo/transition animations"
+    },
+    {
+      "id": "motion-canvas",
+      "name": "Motion Canvas",
+      "url": "https://github.com/motion-canvas/motion-canvas",
+      "category": "Animation & 3D",
+      "description": "Code se animations visualize karne ka tool — TypeScript me motion graphics likho.",
+      "reel_use": "Explainer / animated diagram reels"
+    },
+    {
+      "id": "manim",
+      "name": "Manim",
+      "url": "https://github.com/ManimCommunity/manim",
+      "category": "Animation & 3D",
+      "description": "Python framework for mathematical animations (3Blue1Brown style).",
+      "reel_use": "Math/science explainer visuals"
+    },
+    {
+      "id": "lottie-web",
+      "name": "Lottie",
+      "url": "https://github.com/airbnb/lottie-web",
+      "category": "Animation & 3D",
+      "description": "After Effects animations ko web, Android aur iOS par natively render karta hai.",
+      "reel_use": "Lightweight animated stickers/icons"
+    },
+    {
+      "id": "motion",
+      "name": "Motion",
+      "url": "https://github.com/motiondivision/motion",
+      "category": "Animation & 3D",
+      "description": "Modern animation library for React aur JavaScript (framer-motion ka successor).",
+      "reel_use": "UI-style motion aur transitions"
+    },
+    {
+      "id": "matter-js",
+      "name": "Matter.js",
+      "url": "https://github.com/liabru/matter-js",
+      "category": "Animation & 3D",
+      "description": "Web ke liye 2D rigid body physics engine.",
+      "reel_use": "Physics-based text/logo effects (girna, bounce)"
+    },
+    {
+      "id": "rapier",
+      "name": "Rapier",
+      "url": "https://github.com/dimforge/rapier",
+      "category": "Animation & 3D",
+      "description": "High-performance 2D aur 3D physics engine (Rust/WASM).",
+      "reel_use": "Heavy 3D physics simulations"
+    },
+    {
+      "id": "tsparticles",
+      "name": "tsParticles",
+      "url": "https://github.com/tsparticles/tsparticles",
+      "category": "Animation & 3D",
+      "description": "Customizable particle effects, confetti, fireworks aur animated backgrounds.",
+      "reel_use": "Particle/confetti backgrounds"
+    },
+    {
+      "id": "p5js",
+      "name": "p5.js",
+      "url": "https://github.com/processing/p5.js",
+      "category": "Animation & 3D",
+      "description": "Creative coding platform — artists/designers ke liye canvas sketching.",
+      "reel_use": "Generative art backgrounds"
+    },
+    {
+      "id": "ffmpeg",
+      "name": "FFmpeg",
+      "url": "https://github.com/FFmpeg/FFmpeg",
+      "category": "Core Engine",
+      "description": "Audio/video cut, convert, merge aur filter karne ka industry-standard tool — Reel Maker ki rendering isi se hoti hai.",
+      "reel_use": "Cut, crop, overlay, render (app me already installed)"
+    },
+    {
+      "id": "impeccable",
+      "name": "Impeccable",
+      "url": "https://github.com/pbakaus/impeccable",
+      "category": "AI Video & Skills",
+      "description": "Coding agent ke liye design vocabulary skill — polish, critique aur audit se AI slop rokta hai.",
+      "reel_use": "UI/thumbnail design improve karna"
+    },
+    {
+      "id": "anthropic-skills",
+      "name": "Anthropic Skills",
+      "url": "https://github.com/anthropics/skills",
+      "category": "AI Video & Skills",
+      "description": "Anthropic ke official Agent Skills ka public repo — reusable skill examples.",
+      "reel_use": "Apne AI video workflows ke liye skills seekhna"
+    }
+  ]
+}

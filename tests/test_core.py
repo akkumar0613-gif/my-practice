@@ -242,5 +242,41 @@ class LimitConstantsTests(unittest.TestCase):
         self.assertEqual(app.MAX_FILE_SIZE_MB, 500)
 
 
+class ToolkitDataTests(unittest.TestCase):
+    def test_toolkit_has_20_valid_repos(self):
+        repos = app.load_toolkit()
+        self.assertEqual(len(repos), 20)
+        self.assertEqual(len({r["url"] for r in repos}), 20)
+        self.assertEqual(len({r["id"] for r in repos}), 20)
+        for r in repos:
+            self.assertTrue(r["url"].startswith("https://github.com/"), r)
+            self.assertTrue(r["name"])
+            self.assertTrue(r["category"])
+            self.assertTrue(r["description"])
+            self.assertTrue(r["reel_use"])
+
+    def test_toolkit_includes_key_repos(self):
+        urls = {r["url"] for r in app.load_toolkit()}
+        for url in (
+            "https://github.com/heygen-com/hyperframes",
+            "https://github.com/Vincentwei1021/video-shotcraft",
+            "https://github.com/FFmpeg/FFmpeg",
+            "https://github.com/liabru/matter-js",
+            "https://github.com/anthropics/skills",
+        ):
+            self.assertIn(url, urls)
+
+    def test_toolkit_routes(self):
+        client = app.app.test_client()
+        resp = client.get("/toolkit")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("Reel Toolkit", html)
+        self.assertIn("HyperFrames", html)
+        api = client.get("/api/toolkit")
+        self.assertEqual(api.status_code, 200)
+        self.assertEqual(len(api.get_json()["repos"]), 20)
+
+
 if __name__ == "__main__":
     unittest.main()

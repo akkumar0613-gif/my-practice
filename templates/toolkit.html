@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#060913">
+<meta name="description" content="ReelMaker Toolkit — video, animation aur AI skills ke 20 GitHub repos ek jagah.">
+<title>Toolkit — ReelMaker</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧰</text></svg>">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+
+<nav class="navbar">
+  <a href="/" class="brand">
+    <span class="brand-mark">🎬</span>
+    <span class="brand-text">Reel<span>Maker</span></span>
+  </a>
+  <div class="nav-actions">
+    <a href="/gallery" class="nav-link">📁 Gallery</a>
+    <a href="/" class="nav-link">＋ Naya Banaye</a>
+  </div>
+</nav>
+
+<main class="container">
+  <section class="hero" style="padding-bottom:1.1rem;">
+    <div class="hero-badge">🧰 Curated Toolkit</div>
+    <h1>{{ total }} GitHub Repos —<br><span class="gradient-text">Reel Toolkit</span></h1>
+    <p class="subtitle">Video, animation aur AI skills ke best open-source repos ek jagah — apne reels ko next level par le jane ke liye.</p>
+    <div class="chips">
+      {% for cat in categories %}
+      <span class="chip">{{ cat }}</span>
+      {% endfor %}
+    </div>
+  </section>
+
+  <div class="toolkit-toolbar">
+    <div class="search-wrap">
+      <span class="input-icon">🔍</span>
+      <input type="text" id="toolkitSearch" placeholder="Repo, category ya description search karein..." aria-label="Search repos" autocomplete="off">
+    </div>
+  </div>
+
+  <div class="filter-row" id="categoryFilters" role="group" aria-label="Category filter">
+    <button type="button" class="filter-pill active" data-cat="all">Sab ({{ total }})</button>
+    {% for cat in categories %}
+    <button type="button" class="filter-pill" data-cat="{{ cat }}">{{ cat }} ({{ category_counts[cat] }})</button>
+    {% endfor %}
+  </div>
+
+  <div class="toolkit-count" id="toolkitCount" aria-live="polite">{{ total }} repos dikh rahe hain</div>
+
+  {% if repos %}
+  <div class="toolkit-grid" id="toolkitGrid">
+    {% for repo in repos %}
+    <article class="toolkit-card" data-cat="{{ repo.category }}"
+             data-search="{{ (repo.name ~ ' ' ~ repo.category ~ ' ' ~ repo.description ~ ' ' ~ repo.reel_use)|lower }}">
+      <div class="toolkit-card-head">
+        <span class="toolkit-avatar" aria-hidden="true">{{ repo.name[0]|upper }}</span>
+        <div>
+          <h3 class="toolkit-name">{{ repo.name }}</h3>
+          <span class="toolkit-cat">{{ repo.category }}</span>
+        </div>
+      </div>
+      <p class="toolkit-desc">{{ repo.description }}</p>
+      <p class="toolkit-use">🎬 <strong>Reel use:</strong> {{ repo.reel_use }}</p>
+      <a href="{{ repo.url }}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary toolkit-link">GitHub par kholein ↗</a>
+    </article>
+    {% endfor %}
+  </div>
+  <div class="empty-state hidden" id="toolkitEmpty">
+    <p>Is search/filter se koi repo match nahi hua.</p>
+  </div>
+  {% else %}
+  <div class="empty-state">
+    <p>Toolkit list abhi khali hai.</p>
+    <p><a href="/">Wapas home par jayein →</a></p>
+  </div>
+  {% endif %}
+
+  <div class="card info-card" style="margin-top:1.5rem;">
+    <h2>💡 Kaise Use Karein</h2>
+    <ul>
+      <li><strong>AI Video &amp; Skills:</strong> HyperFrames, Video Shotcraft, Remotion skills — AI/code se scripted motion reels banane ke liye.</li>
+      <li><strong>Animation &amp; 3D:</strong> three.js, Anime.js, Motion, Lottie, Manim — text/logo animations, 3D visuals aur backgrounds ke liye.</li>
+      <li><strong>FFmpeg:</strong> Reel Maker ki saari cutting aur rendering isi par chalti hai — local me already installed hai.</li>
+      <li>Har card par <strong>GitHub par kholein ↗</strong> dabao — repo naye tab me khulega.</li>
+    </ul>
+    <p class="warning"><strong>Note:</strong> Ye repos unke apne owners ke hain — use karne se pehle unka license zaroor padho. Copyright reminder: sirf apni ya authorized content se hi reels banayein.</p>
+  </div>
+</main>
+
+<footer class="footer">
+  <div class="footer-links">
+    <a href="/">Home</a>
+    <span>•</span>
+    <a href="/gallery">Gallery</a>
+    <span>•</span>
+    <a href="/toolkit">Toolkit</a>
+    <span>•</span>
+    <a href="/health" target="_blank" rel="noopener">Status</a>
+  </div>
+  <p>ReelMaker — Local 9:16 Vertical Shorts Converter</p>
+</footer>
+
+<script src="{{ url_for('static', filename='js/toolkit.js') }}"></script>
+</body>
+</html>

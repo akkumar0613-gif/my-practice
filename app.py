@@ -33,6 +33,7 @@ REEL_FOLDER = os.path.join(BASE_DIR, "reels")
 FONTS_DIR = os.path.join(BASE_DIR, "static", "fonts")
 JOBS_FILE = os.path.join(BASE_DIR, "jobs.json")
 META_FILE = os.path.join(BASE_DIR, "reels_meta.json")
+TOOLKIT_FILE = os.path.join(BASE_DIR, "toolkit_repos.json")
 
 ALLOWED_EXTENSIONS = {
     "mp4", "mov", "avi", "mkv", "webm", "m4v", "flv", "wmv"
@@ -41,7 +42,7 @@ MAX_FILE_SIZE_MB = 500
 MAX_SINGLE_SEC = 120  # max reel length in single mode
 MAX_CLIPS = 5
 MIN_CLIP_SEC = 8
-MAX_CLIP_SEC = 90
+MAX_CLIP_SEC = 120
 MAX_RANGE_CLIPS = 12
 MAX_TITLE_LEN = 80
 MAX_JOBS_KEEP = 100
@@ -1113,6 +1114,35 @@ def _fallback_display_name(fname):
     return stem
 
 
+def load_toolkit():
+    """Load curated GitHub toolkit repos (read-only data file)."""
+    try:
+        with open(TOOLKIT_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        repos = data.get("repos") if isinstance(data, dict) else data
+        if not isinstance(repos, list):
+            return []
+        out = []
+        for repo in repos:
+            if not isinstance(repo, dict):
+                continue
+            url = str(repo.get("url") or "").strip()
+            name = str(repo.get("name") or "").strip()
+            if not name or not url.startswith("https://github.com/"):
+                continue
+            out.append({
+                "id": str(repo.get("id") or name.lower()),
+                "name": name,
+                "url": url,
+                "category": str(repo.get("category") or "Other"),
+                "description": str(repo.get("description") or ""),
+                "reel_use": str(repo.get("reel_use") or ""),
+            })
+        return out
+    except (OSError, ValueError, TypeError):
+        return []
+
+
 def list_reels():
     reels = []
     if not os.path.isdir(REEL_FOLDER):
@@ -1378,6 +1408,29 @@ def gallery():
     reels = list_reels()
     total_mb = round(sum(r["size_mb"] for r in reels), 1)
     return render_template("gallery.html", reels=reels, total=len(reels), total_mb=total_mb)
+
+
+@app.route("/toolkit")
+def toolkit():
+    repos = load_toolkit()
+    categories = []
+    category_counts = {}
+    for repo in repos:
+        if repo["category"] not in categories:
+            categories.append(repo["category"])
+        category_counts[repo["category"]] = category_counts.get(repo["category"], 0) + 1
+    return render_template(
+        "toolkit.html",
+        repos=repos,
+        categories=categories,
+        category_counts=category_counts,
+        total=len(repos),
+    )
+
+
+@app.route("/api/toolkit")
+def api_toolkit():
+    return jsonify({"repos": load_toolkit()})
 
 
 @app.route("/preview/<filename>")

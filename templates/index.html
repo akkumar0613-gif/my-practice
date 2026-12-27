@@ -18,10 +18,13 @@
     <span class="brand-mark">🎬</span>
     <span class="brand-text">Reel<span>Maker</span></span>
   </a>
-  <a href="/gallery" class="nav-link">
-    📁 Gallery
-    {% if total %}<span class="badge">{{ total }}</span>{% endif %}
-  </a>
+  <div class="nav-actions">
+    <a href="/toolkit" class="nav-link">🧰 Toolkit</a>
+    <a href="/gallery" class="nav-link">
+      📁 Gallery
+      {% if total %}<span class="badge">{{ total }}</span>{% endif %}
+    </a>
+  </div>
 </nav>
 
 <main class="container">
@@ -268,6 +271,8 @@
     <a href="/">Home</a>
     <span>•</span>
     <a href="/gallery">Gallery</a>
+    <span>•</span>
+    <a href="/toolkit">Toolkit</a>
     <span>•</span>
     <a href="/health" target="_blank" rel="noopener">Status</a>
   </div>
