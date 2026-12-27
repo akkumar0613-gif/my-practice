@@ -295,6 +295,155 @@ def validate_wm_coords(wm_coords, input_path=None):
     return True, ""
 
 
+def extract_sample_frames(video_path, count=12, width=320):
+    """Extract evenly spaced grayscale frames (PIL L images) for watermark analysis."""
+    try:
+        from PIL import Image
+        import io as _io
+    except Exception:
+        return []
+    duration = get_video_duration(video_path)
+    if duration <= 0:
+        return []
+    lo = duration * 0.03
+    hi = duration * 0.97
+    if hi - lo < 2.0:
+        lo, hi = 0.0, duration
+    step = (hi - lo) / max(1, count - 1)
+    frames = []
+    for i in range(count):
+        t = lo + step * i
+        cmd = [
+            "ffmpeg", "-v", "error",
+            "-ss", f"{t:.3f}", "-i", video_path,
+            "-frames:v", "1",
+            "-vf", f"scale={width}:-2",
+            "-f", "image2pipe", "-vcodec", "png", "-",
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=60)
+            if proc.returncode == 0 and proc.stdout:
+                frames.append(Image.open(_io.BytesIO(proc.stdout)).convert("L"))
+        except Exception:
+            continue
+    return frames
+
+
+def detect_watermark_region(video_path, min_score=0.30):
+    """Auto-detect a static watermark/logo region by sampling frames.
+    Watermark stays fixed while video content moves → low variance = static.
+    Returns (x, y, w, h) in source pixels, or None if nothing found.
+    """
+    frames = extract_sample_frames(video_path, count=12, width=320)
+    if len(frames) < 4:
+        return None
+    w, h = frames[0].size
+    n = len(frames)
+    size = w * h
+    datas = [f.tobytes() for f in frames]
+    if any(len(d) != size for d in datas):
+        return None
+
+    var_thresh = 100.0  # std ~10 gray levels → static
+    static = bytearray(size)
+    static_count = 0
+    for p in range(size):
+        s = 0
+        s2 = 0
+        for d in datas:
+            v = d[p]
+            s += v
+            s2 += v * v
+        mean = s / n
+        var = s2 / n - mean * mean
+        if var <= var_thresh:
+            static[p] = 1
+            static_count += 1
+    if static_count == 0 or static_count / size > 0.60:
+        # Too much static (static scene/camera) → unreliable, skip
+        return None
+
+    zw = max(8, int(w * 0.45))
+    zh = max(8, int(h * 0.35))
+    zones = [
+        (0, 0, zw, zh),
+        (w - zw, 0, w, zh),
+        (0, h - zh, zw, h),
+        (w - zw, h - zh, w, h),
+        (int(w * 0.6), int(h * 0.30), w, int(h * 0.70)),
+    ]
+    frame_area = float(size)
+    best = None
+    for zx0, zy0, zx1, zy1 in zones:
+        row_cnt = []
+        for y in range(zy0, zy1):
+            base = y * w
+            c = 0
+            for x in range(zx0, zx1):
+                if static[base + x]:
+                    c += 1
+            row_cnt.append(c)
+        col_cnt = []
+        for x in range(zx0, zx1):
+            c = 0
+            for y in range(zy0, zy1):
+                if static[y * w + x]:
+                    c += 1
+            col_cnt.append(c)
+        active_rows = [zy0 + i for i, c in enumerate(row_cnt) if c >= 3]
+        active_cols = [zx0 + i for i, c in enumerate(col_cnt) if c >= 3]
+        if not active_rows or not active_cols:
+            continue
+        bx = min(active_cols)
+        by = min(active_rows)
+        bw = max(active_cols) - bx + 1
+        bh = max(active_rows) - by + 1
+        area = bw * bh
+        if area < frame_area * 0.002 or area > frame_area * 0.30:
+            continue
+        cnt = 0
+        for y in range(by, by + bh):
+            base = y * w
+            for x in range(bx, bx + bw):
+                if static[base + x]:
+                    cnt += 1
+        density = cnt / area
+        area_ratio = area / frame_area
+        score = density - 1.5 * area_ratio
+        if best is None or score > best[0]:
+            best = (score, (bx, by, bw, bh))
+
+    if not best or best[0] < min_score:
+        return None
+
+    bx, by, bw, bh = best[1]
+    orig_w, orig_h = get_video_dimensions(video_path)
+    if orig_w <= 0 or orig_h <= 0:
+        return None
+    sx = orig_w / w
+    sy = orig_h / h
+    x = int(bx * sx)
+    y = int(by * sy)
+    tw = int(bw * sx)
+    th = int(bh * sy)
+    pad_x = max(4, int(tw * 0.06))
+    pad_y = max(4, int(th * 0.06))
+    x -= pad_x
+    y -= pad_y
+    tw += 2 * pad_x
+    th += 2 * pad_y
+    # delogo needs rect strictly inside frame (not touching borders)
+    x = max(1, x)
+    y = max(1, y)
+    if x + tw > orig_w - 1:
+        tw = orig_w - 1 - x
+    if y + th > orig_h - 1:
+        th = orig_h - 1 - y
+    if tw < 4 or th < 4:
+        return None
+    return (x, y, tw, th)
+
+
 def pick_font(bold=False):
     """Pick a font that supports both Latin + Hindi (Devanagari) in one file.
     Bundled Hind fonts cover mixed text like 'पॉडकास्ट Shorts #1' and '@Handle'.
@@ -453,7 +602,7 @@ def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, a
         ]
 
         apply_delogo = False
-        if remove_wm:
+        if remove_wm and wm_coords:
             ok, err = validate_wm_coords(wm_coords, input_path)
             if not ok:
                 raise Exception(f"Watermark removal skip ho gaya: {err}")
@@ -787,6 +936,16 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
         if total_duration <= 0:
             raise Exception("Video duration read nahi ho rahi (file valid video hai?)")
 
+        wm_note = ""
+        if remove_wm and not wm_coords:
+            update_job(job_id, progress=18,
+                       message="Watermark/logo automatic detect ho raha hai (frame analysis)...")
+            detected = detect_watermark_region(source_path)
+            if detected:
+                wm_coords = detected
+            else:
+                wm_note = " (⚠️ Watermark auto-detect nahi hua — video bina watermark-removal ke ban gaya)"
+
         if mode == "auto":
             try:
                 clip_len = float(clip_len_str)
@@ -903,6 +1062,8 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
                 done_msg = f"{len(reels)} shorts taiyar hain!"
         else:
             done_msg = "Reel taiyar hai!"
+        if wm_note:
+            done_msg += wm_note
         update_job(
             job_id, status="done", progress=100, message=done_msg,
             reels=reels, output_file=reels[0]["file"],
@@ -1124,16 +1285,17 @@ def upload():
     add_blur = str(add_blur).lower() in ("true", "1", "on", "yes")
 
     remove_wm = (request.form.get("remove_wm") or payload.get("remove_wm") or "false").lower() in ("true", "1", "on", "yes")
-    wm_x = (request.form.get("wm_x") or payload.get("wm_x") or "0").strip()
-    wm_y = (request.form.get("wm_y") or payload.get("wm_y") or "0").strip()
-    wm_w = (request.form.get("wm_w") or payload.get("wm_w") or "0").strip()
-    wm_h = (request.form.get("wm_h") or payload.get("wm_h") or "0").strip()
+    wm_x = (request.form.get("wm_x") or payload.get("wm_x") or "").strip()
+    wm_y = (request.form.get("wm_y") or payload.get("wm_y") or "").strip()
+    wm_w = (request.form.get("wm_w") or payload.get("wm_w") or "").strip()
+    wm_h = (request.form.get("wm_h") or payload.get("wm_h") or "").strip()
     remove_audio = (request.form.get("remove_audio") or payload.get("remove_audio") or "false").lower() in ("true", "1", "on", "yes")
 
     wm_coords = None
-    if remove_wm:
+    if remove_wm and any(v for v in (wm_x, wm_y, wm_w, wm_h)):
+        # Manual coordinates provided via API (UI ab auto-detect use karta hai)
         try:
-            wm_coords = (float(wm_x), float(wm_y), float(wm_w), float(wm_h))
+            wm_coords = (float(wm_x or 0), float(wm_y or 0), float(wm_w or 0), float(wm_h or 0))
         except (TypeError, ValueError):
             wm_coords = None
         ok_wm, err_wm = validate_wm_coords(wm_coords, None)

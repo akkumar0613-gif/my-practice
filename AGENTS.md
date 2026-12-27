@@ -24,7 +24,7 @@ All features implemented, tested, committed & pushed. Latest commit at time of w
 3. **Time Range** — `range_start`/`range_end` accept plain minutes (`29`, `32`, `29.5`), `mm:ss` (`29:30`), `hh:mm:ss`, or suffix `29 min`; clip length 30/60/90/120s; `build_range_clips()` splits evenly, max 12 reels; live preview in UI (`#rangePreview`).
 4. **Title overlay** — wrapped 3 lines × 28 chars, bottom-center; Hindi+English via bundled Hind fonts.
 5. **Watermark** — optional top-left handle chip (40 chars max), `@ReelMakerTest` example.
-6. **Remove existing watermark/logo** — `remove_wm` + `wm_coords` (x,y,w,h pixels) → FFmpeg `delogo` filter hides pehle se laga Instagram icon/channel name/logo from video area.
+6. **Remove existing watermark/logo (AUTO)** — `remove_wm` flag → `detect_watermark_region()` samples 12 frames, computes per-pixel variance (static = watermark), finds compact static region in corner zones, scales to source pixels → FFmpeg `delogo` hides it. No manual coordinates needed. Manual `wm_coords` (x,y,w,h) still accepted via API. If auto-detect fails → video made normally + note in job message.
 7. **Remove audio** — `remove_audio` flag → `-an` in FFmpeg, output silent (sirf pure video).
 8. **Gallery** — search/sort/share/delete/clear-all, custom confirm modal + toast, stats chips.
 9. **Multi-select ZIP** — Select mode checkboxes + ZIP of selected (`/zip-selected`); per-job ZIP (`/job/<id>/zip`).

@@ -18,11 +18,6 @@ const pasteUrlBtn = document.getElementById("pasteUrlBtn");
 const clearUrlBtn = document.getElementById("clearUrlBtn");
 const toastEl = document.getElementById("toast");
 const removeWm = document.getElementById("remove_wm");
-const wmCoords = document.getElementById("wmCoords");
-const wmX = document.getElementById("wmX");
-const wmY = document.getElementById("wmY");
-const wmW = document.getElementById("wmW");
-const wmH = document.getElementById("wmH");
 const removeAudio = document.getElementById("remove_audio");
 
 const ACTIVE_JOB_KEY = "reelmaker_active_job";
@@ -214,12 +209,6 @@ if (clearUrlBtn) {
     videoUrl.value = "";
     updateClearBtn();
     videoUrl.focus();
-  });
-}
-
-if (removeWm && wmCoords) {
-  removeWm.addEventListener("change", () => {
-    wmCoords.style.display = removeWm.checked ? "block" : "none";
   });
 }
 
@@ -536,12 +525,6 @@ form.addEventListener("submit", async (e) => {
     fd.append("add_blur", document.getElementById("add_blur").checked ? "true" : "false");
 
     fd.append("remove_wm", removeWm ? removeWm.checked : false);
-    if (removeWm && removeWm.checked) {
-      fd.append("wm_x", wmX ? wmX.value : "0");
-      fd.append("wm_y", wmY ? wmY.value : "0");
-      fd.append("wm_w", wmW ? wmW.value : "0");
-      fd.append("wm_h", wmH ? wmH.value : "0");
-    }
     fd.append("remove_audio", removeAudio ? removeAudio.checked : false);
 
     if (mode === "auto") {
