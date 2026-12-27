@@ -8,3 +8,4 @@ reels_meta.json
 .server.pid
 .analysis/
 *.tmp
+*.zip
