@@ -249,6 +249,52 @@ def get_video_duration(filepath):
         return 0.0
 
 
+def get_video_dimensions(filepath):
+    """Return (width, height) of first video stream using ffprobe."""
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height", "-of",
+                "csv=p=0", filepath
+            ],
+            capture_output=True, text=True, timeout=30
+        )
+        parts = (result.stdout or "").strip().split(",")
+        if len(parts) >= 2:
+            w = int(float(parts[0].strip()))
+            h = int(float(parts[1].strip()))
+            if w > 0 and h > 0:
+                return w, h
+    except Exception:
+        pass
+    return 0, 0
+
+
+def validate_wm_coords(wm_coords, input_path=None):
+    """Validate watermark removal coordinates.
+    Returns (ok, error_message). Requires w,h >= 4 and coords inside video bounds.
+    """
+    if not wm_coords:
+        return False, "Watermark ke liye x, y, width, height zaroori hain."
+    try:
+        x, y, w, h = (float(v) for v in wm_coords)
+    except (TypeError, ValueError):
+        return False, "Watermark coordinates galat hain (number dalein)."
+    if x < 0 or y < 0:
+        return False, "X aur Y 0 ya usse zyada hona chahiye."
+    if w < 4 or h < 4:
+        return False, "Width aur Height kam se kam 4 pixel honi chahiye."
+    if input_path:
+        src_w, src_h = get_video_dimensions(input_path)
+        if src_w > 0 and src_h > 0:
+            if x >= src_w or y >= src_h:
+                return False, f"X/Y video ke size ({src_w}x{src_h}) ke andar hona chahiye."
+            if x + w > src_w or y + h > src_h:
+                return False, f"Watermark rectangle video ke size ({src_w}x{src_h}) ke bahar ja raha hai — coordinates chhota karo."
+    return True, ""
+
+
 def pick_font(bold=False):
     """Pick a font that supports both Latin + Hindi (Devanagari) in one file.
     Bundled Hind fonts cover mixed text like 'पॉडकास्ट Shorts #1' and '@Handle'.
@@ -406,9 +452,16 @@ def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, a
             "-t", f"{max(0.1, float(clip_duration)):.3f}",
         ]
 
+        apply_delogo = False
+        if remove_wm:
+            ok, err = validate_wm_coords(wm_coords, input_path)
+            if not ok:
+                raise Exception(f"Watermark removal skip ho gaya: {err}")
+            apply_delogo = True
+
         if add_blur:
             base_vf = build_blur_bg_filter(OUT_W, OUT_H)
-            if remove_wm and wm_coords:
+            if apply_delogo:
                 x, y, w, h = wm_coords
                 vf = f"[0:v]delogo=x={x}:y={y}:w={w}:h={h}[wmclean];[wmclean]{base_vf[len('[0:v]'):]}"
             else:
@@ -426,7 +479,7 @@ def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, a
                 "crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)/2':y='(ih-oh)/2',"
                 f"scale={OUT_W}:{OUT_H}"
             )
-            if remove_wm and wm_coords:
+            if apply_delogo:
                 x, y, w, h = wm_coords
                 vf = f"delogo=x={x}:y={y}:w={w}:h={h}," + vf
             if textfile_path:
@@ -1083,6 +1136,9 @@ def upload():
             wm_coords = (float(wm_x), float(wm_y), float(wm_w), float(wm_h))
         except (TypeError, ValueError):
             wm_coords = None
+        ok_wm, err_wm = validate_wm_coords(wm_coords, None)
+        if not ok_wm:
+            return jsonify({"error": err_wm}), 400
 
     job_id = str(uuid.uuid4())[:8]
 
