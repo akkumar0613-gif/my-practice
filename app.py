@@ -377,8 +377,12 @@ def build_watermark_filter(textfile_path, fontsize=32):
     )
 
 
-def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, add_blur=True, watermark=None):
-    """Cut [start, start+clip_duration] and convert to vertical 9:16 reel atomically."""
+def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, add_blur=True, watermark=None,
+                    remove_wm=False, wm_coords=None, remove_audio=False):
+    """Cut [start, start+clip_duration] and convert to vertical 9:16 reel atomically.
+    remove_wm + wm_coords: delogo filter to hide existing watermark/logo area.
+    remove_audio: drop audio track (silent output).
+    """
     tmp_out = f"{output_path}.tmp.mp4"
     textfile_path = None
     watermark_path = None
@@ -403,7 +407,12 @@ def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, a
         ]
 
         if add_blur:
-            vf = build_blur_bg_filter(OUT_W, OUT_H)
+            base_vf = build_blur_bg_filter(OUT_W, OUT_H)
+            if remove_wm and wm_coords:
+                x, y, w, h = wm_coords
+                vf = f"[0:v]delogo=x={x}:y={y}:w={w}:h={h}[wmclean];[wmclean]{base_vf[len('[0:v]'):]}"
+            else:
+                vf = base_vf
             cur_label = "[outv]"
             if textfile_path:
                 vf += f";{cur_label}{build_drawtext_filter(textfile_path)}[withtitle]"
@@ -417,17 +426,23 @@ def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, a
                 "crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)/2':y='(ih-oh)/2',"
                 f"scale={OUT_W}:{OUT_H}"
             )
+            if remove_wm and wm_coords:
+                x, y, w, h = wm_coords
+                vf = f"delogo=x={x}:y={y}:w={w}:h={h}," + vf
             if textfile_path:
                 vf += f",{build_drawtext_filter(textfile_path)}"
             if watermark_path:
                 vf += f",{build_watermark_filter(watermark_path)}"
             cmd += ["-vf", vf, "-map", "0:v"]
 
+        if remove_audio:
+            cmd += ["-an"]
+        else:
+            cmd += ["-map", "0:a?", "-c:a", "aac", "-b:a", "128k"]
+
         cmd += [
-            "-map", "0:a?",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
             "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k",
             "-movflags", "+faststart",
             tmp_out,
         ]
@@ -708,7 +723,8 @@ def _ext_from_url(url):
 
 def run_job(job_id, source_path, source_title, mode, title, duration_str,
             start_time_str, clip_len_str, num_clips_str, add_blur, watermark="",
-            range_start_str="", range_end_str=""):
+            range_start_str="", range_end_str="", remove_wm=False, wm_coords=None,
+            remove_audio=False):
     """Process a downloaded/uploaded video into reels (auto, single, or time range)."""
     try:
         update_job(job_id, status="processing", progress=15,
@@ -799,7 +815,8 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
             if clip_title and total_clips > 1:
                 clip_title = f"{clip_title[:45].rstrip()} #{idx + 1}"
 
-            run_ffmpeg_reel(source_path, out_path, start, dur, clip_title, add_blur, watermark)
+            run_ffmpeg_reel(source_path, out_path, start, dur, clip_title, add_blur, watermark,
+                            remove_wm, wm_coords, remove_audio)
 
             display_name = clip_title or (f"Short #{idx + 1}" if mode == "auto" else "Single Reel")
             set_reel_meta(out_name, {
@@ -849,7 +866,7 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
 
 
 def start_url_job(job_id, url, mode, title, duration, start_time, clip_len, num_clips, add_blur, watermark="",
-                  range_start="", range_end=""):
+                  range_start="", range_end="", remove_wm=False, wm_coords=None, remove_audio=False):
     base = os.path.join(UPLOAD_FOLDER, f"{job_id}_src")
     source_path = None
     try:
@@ -860,7 +877,7 @@ def start_url_job(job_id, url, mode, title, duration, start_time, clip_len, num_
                    message="Download complete! Ab process ho raha hai...")
         run_job(job_id, source_path, video_title, mode, title, duration,
                 start_time, clip_len, num_clips, add_blur, watermark,
-                range_start, range_end)
+                range_start, range_end, remove_wm, wm_coords, remove_audio)
     except Exception as e:
         update_job(job_id, status="error", message=str(e), error=str(e))
     finally:
@@ -1053,6 +1070,20 @@ def upload():
     add_blur = (request.form.get("add_blur") if "add_blur" in request.form else payload.get("add_blur", "true"))
     add_blur = str(add_blur).lower() in ("true", "1", "on", "yes")
 
+    remove_wm = (request.form.get("remove_wm") or payload.get("remove_wm") or "false").lower() in ("true", "1", "on", "yes")
+    wm_x = (request.form.get("wm_x") or payload.get("wm_x") or "0").strip()
+    wm_y = (request.form.get("wm_y") or payload.get("wm_y") or "0").strip()
+    wm_w = (request.form.get("wm_w") or payload.get("wm_w") or "0").strip()
+    wm_h = (request.form.get("wm_h") or payload.get("wm_h") or "0").strip()
+    remove_audio = (request.form.get("remove_audio") or payload.get("remove_audio") or "false").lower() in ("true", "1", "on", "yes")
+
+    wm_coords = None
+    if remove_wm:
+        try:
+            wm_coords = (float(wm_x), float(wm_y), float(wm_w), float(wm_h))
+        except (TypeError, ValueError):
+            wm_coords = None
+
     job_id = str(uuid.uuid4())[:8]
 
     if has_file:
@@ -1080,7 +1111,7 @@ def upload():
             target=run_job,
             args=(job_id, input_path, "", mode, title, duration,
                   start_time, clip_len, num_clips, add_blur, watermark,
-                  range_start, range_end),
+                  range_start, range_end, remove_wm, wm_coords, remove_audio),
             daemon=True,
         )
         t.start()
@@ -1108,7 +1139,7 @@ def upload():
     t = threading.Thread(
         target=start_url_job,
         args=(job_id, url, mode, title, duration, start_time, clip_len, num_clips, add_blur, watermark,
-              range_start, range_end),
+              range_start, range_end, remove_wm, wm_coords, remove_audio),
         daemon=True,
     )
     t.start()

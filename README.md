@@ -18,6 +18,8 @@ Local **Flask + FFmpeg** web app jo YouTube podcasts, documentaries ya apni vide
 | 🎬 **Single Reel** | Video ke kisi bhi `start_time` (seconds) se, manual `duration` (5–120 sec; khali = max 120 sec) tak ek reel. |
 | ⏱️ **Time Range** | Start se End ke beech ka content cut karo — jaise Start `29`, End `32` → 29:00–32:00 minute ka range. Length 30/60/90/120 sec chuno; range ko barabar reels mein baant deta hai (max 12 reels). |
 | 🏷️ **Watermark** | Optional handle/text (max 40 chars) har short ke top-left corner par chip ke roop mein. |
+| 🧼 **Purana Watermark Hatayein** | Video se pehle se laga Instagram icon, channel name ya logo hatayein — `delogo` filter ke zariye x, y, width, height coordinates dein (sirf apni/authorized content ke liye). |
+| 🔇 **Audio Remove Karein** | Video ki awaz / background music hata dein — output silent (sirf pure video). |
 | 📝 **Title overlay** | Optional title (max 80 chars) bottom-center box mein, 3 lines tak automatic wrap (28 chars/line) — **Hindi + English dono**. |
 | 🌫️ **Blur ya Crop** | On: blurred background + centered video. Off: center 9:16 crop. |
 | 🔗 **Link ya File** | YouTube/social link (yt-dlp) ya direct video link, ya file upload (MP4, MOV, MATROSKA, AVI, WEBM, M4V, FLV, WMV — max 500 MB). |
@@ -127,7 +129,7 @@ Phir browser kholo: **http://127.0.0.1:8000** (Gallery: `/gallery`, Health: `/he
 | Method | Route | Description |
 |---|---|---|
 | GET | `/` | Home: form + recent shorts + gallery count |
-| POST | `/upload` | FormData/JSON → new job (`job_id`). Fields: `mode` (`auto`/`single`/`range`), `video` file ya `video_url`, `title`, `watermark`, `add_blur`, `num_clips`+`clip_len` (auto), `start_time`+`duration` (single), `range_start`+`range_end`+`clip_len` (range) |
+| POST | `/upload` | FormData/JSON → new job (`job_id`). Fields: `mode` (`auto`/`single`/`range`), `video` file ya `video_url`, `title`, `watermark`, `add_blur`, `num_clips`+`clip_len` (auto), `start_time`+`duration` (single), `range_start`+`range_end`+`clip_len` (range), `remove_wm` (bool), `wm_x`/`wm_y`/`wm_w`/`wm_h` (px), `remove_audio` (bool) |
 | GET | `/job/<job_id>` | JSON job state: `status` (`queued`/`processing`/`done`/`error`), `progress`, `message`, `reels[]` (`file`, `title`, `url`, `download_url`, `start`, `duration`, `index`) |
 | GET | `/job/<job_id>/zip` | Job ke saare reels ka ZIP |
 | POST | `/zip-selected` | JSON `{"files": ["a.mp4", ...]}` → selected reels ka ZIP (invalid names ignore/reject) |

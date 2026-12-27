@@ -181,6 +181,43 @@
         <small class="hint">Aapka naam ya channel handle har short ke top-left corner par chip ke roop mein overlay hoga.</small>
       </div>
 
+      <div class="field">
+        <div class="switch-row">
+          <div>
+            <div class="switch-title">🧼 Purana Watermark / Logo Hatayein</div>
+            <div class="switch-desc">Video se pehle se laga Instagram icon, channel name ya logo hatane ke liye on karein</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" name="remove_wm" id="remove_wm" aria-label="Remove Watermark">
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div id="wmCoords" class="field" style="display:none; margin-top:0.5rem;">
+          <div class="form-row">
+            <div><label class="sub-label" for="wmX">X (left, px)</label><input type="number" name="wm_x" id="wmX" placeholder="0" min="0"></div>
+            <div><label class="sub-label" for="wmY">Y (top, px)</label><input type="number" name="wm_y" id="wmY" placeholder="0" min="0"></div>
+          </div>
+          <div class="form-row">
+            <div><label class="sub-label" for="wmW">Width (px)</label><input type="number" name="wm_w" id="wmW" placeholder="200" min="1"></div>
+            <div><label class="sub-label" for="wmH">Height (px)</label><input type="number" name="wm_h" id="wmH" placeholder="80" min="1"></div>
+          </div>
+          <small class="hint">Watermark wale hisse ka x, y, width, height pixel mein dalein (jaise 100, 50, 300, 100). Video pehle check karke coordinates note karein.</small>
+        </div>
+      </div>
+
+      <div class="field">
+        <div class="switch-row">
+          <div>
+            <div class="switch-title">🔇 Audio Remove Karein</div>
+            <div class="switch-desc">Video ki apni awaz ya background music hata dein — sirf pure video rahegi</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" name="remove_audio" id="remove_audio" aria-label="Remove Audio">
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
       <div class="switch-row">
         <div>
           <div class="switch-title">🌫️ Blur Background</div>

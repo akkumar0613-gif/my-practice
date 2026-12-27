@@ -24,10 +24,12 @@ All features implemented, tested, committed & pushed. Latest commit at time of w
 3. **Time Range** — `range_start`/`range_end` accept plain minutes (`29`, `32`, `29.5`), `mm:ss` (`29:30`), `hh:mm:ss`, or suffix `29 min`; clip length 30/60/90/120s; `build_range_clips()` splits evenly, max 12 reels; live preview in UI (`#rangePreview`).
 4. **Title overlay** — wrapped 3 lines × 28 chars, bottom-center; Hindi+English via bundled Hind fonts.
 5. **Watermark** — optional top-left handle chip (40 chars max), `@ReelMakerTest` example.
-6. **Gallery** — search/sort/share/delete/clear-all, custom confirm modal + toast, stats chips.
-7. **Multi-select ZIP** — Select mode checkboxes + ZIP of selected (`/zip-selected`); per-job ZIP (`/job/<id>/zip`).
-8. **Persistence/UX** — `jobs.json` (keep 100, 7 days), `reels_meta.json`, refresh-safe active job resume, custom 404/413/500, `/health`, safe-URL checks, atomic writes, upload 500 MB limit.
-9. **Fonts** — `static/fonts/Hind-Regular.ttf` + `Hind-Medium.ttf` (OFL, license file included).
+6. **Remove existing watermark/logo** — `remove_wm` + `wm_coords` (x,y,w,h pixels) → FFmpeg `delogo` filter hides pehle se laga Instagram icon/channel name/logo from video area.
+7. **Remove audio** — `remove_audio` flag → `-an` in FFmpeg, output silent (sirf pure video).
+8. **Gallery** — search/sort/share/delete/clear-all, custom confirm modal + toast, stats chips.
+9. **Multi-select ZIP** — Select mode checkboxes + ZIP of selected (`/zip-selected`); per-job ZIP (`/job/<id>/zip`).
+10. **Persistence/UX** — `jobs.json` (keep 100, 7 days), `reels_meta.json`, refresh-safe active job resume, custom 404/413/500, `/health`, safe-URL checks, atomic writes, upload 500 MB limit.
+11. **Fonts** — `static/fonts/Hind-Regular.ttf` + `Hind-Medium.ttf` (OFL, license file included).
 
 ### Tested Facts
 - YouTube podcast `https://youtu.be/4Vz6L8B73i4` (2h55m) → 3 auto shorts (~31s, 1080×1920), kept in `reels/ac57bb15_short1..3.mp4` as samples.
@@ -56,7 +58,7 @@ curl -s http://127.0.0.1:8000/health
 
 - Helpers: `allowed_file`, `safe_upload_filename`, `is_safe_public_url`, `parse_time_input`, `build_range_clips`, `wrap_title`.
 - Text: `pick_font(bold=False)` → local Hind fonts first (Latin+Devanagari), then system fallbacks; `build_drawtext_filter` (title, 44px), `build_watermark_filter` (32px top-left).
-- Render: `run_ffmpeg_reel(input, output, start, duration, title=None, add_blur=True, watermark=None)` → atomic temp output (`<out>.tmp.mp4`), H.264 CRF 24 + AAC 128k + faststart, 1080×1920.
+- Render: `run_ffmpeg_reel(input, output, start, duration, title=None, add_blur=True, watermark=None, remove_wm=False, wm_coords=None, remove_audio=False)` → atomic temp output (`<out>.tmp.mp4`), H.264 CRF 24 + AAC 128k + faststart, 1080×1920. `remove_wm`+`wm_coords` adds `delogo` filter; `remove_audio` adds `-an`.
 - Audio: `analyze_audio_energy` (mono 8kHz s16le pipe, 0.5s RMS), `find_highlights`, `_evenly_spaced_clips`.
 - Download: `download_from_url` (yt-dlp format `bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b`, `merge_output_format=mp4`, `js_runtimes={'node': {}}`, `noplaylist`, retries 2) → urllib fallback for direct video URLs.
 - Jobs: `JOBS` + `JOBS_LOCK`, `JOBS_FILE=jobs.json`, `META_FILE=reels_meta.json`, `update_job`, `save_jobs`, `run_job`, `start_url_job`. Modes: `auto` (`num_clips` 1–5, `clip_len` 15–60), `single` (`duration`, `start_time` sec), `range` (`range_start`, `range_end`, `clip_len` 8–120 clamped, max 12 cut reels).
