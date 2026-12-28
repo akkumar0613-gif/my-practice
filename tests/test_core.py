@@ -243,11 +243,11 @@ class LimitConstantsTests(unittest.TestCase):
 
 
 class ToolkitDataTests(unittest.TestCase):
-    def test_toolkit_has_20_valid_repos(self):
+    def test_toolkit_has_21_valid_repos(self):
         repos = app.load_toolkit()
-        self.assertEqual(len(repos), 20)
-        self.assertEqual(len({r["url"] for r in repos}), 20)
-        self.assertEqual(len({r["id"] for r in repos}), 20)
+        self.assertEqual(len(repos), 21)
+        self.assertEqual(len({r["url"] for r in repos}), 21)
+        self.assertEqual(len({r["id"] for r in repos}), 21)
         for r in repos:
             self.assertTrue(r["url"].startswith("https://github.com/"), r)
             self.assertTrue(r["name"])
@@ -263,6 +263,7 @@ class ToolkitDataTests(unittest.TestCase):
             "https://github.com/FFmpeg/FFmpeg",
             "https://github.com/liabru/matter-js",
             "https://github.com/anthropics/skills",
+            "https://github.com/public-apis/public-apis",
         ):
             self.assertIn(url, urls)
 
@@ -275,7 +276,7 @@ class ToolkitDataTests(unittest.TestCase):
         self.assertIn("HyperFrames", html)
         api = client.get("/api/toolkit")
         self.assertEqual(api.status_code, 200)
-        self.assertEqual(len(api.get_json()["repos"]), 20)
+        self.assertEqual(len(api.get_json()["repos"]), 21)
 
 
 if __name__ == "__main__":

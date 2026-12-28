@@ -161,6 +161,14 @@
       "category": "AI Video & Skills",
       "description": "Anthropic ke official Agent Skills ka public repo — reusable skill examples.",
       "reel_use": "Apne AI video workflows ke liye skills seekhna"
+    },
+    {
+      "id": "public-apis",
+      "name": "Public APIs",
+      "url": "https://github.com/public-apis/public-apis",
+      "category": "APIs & Data",
+      "description": "A collective list of free public APIs — 3000+ free endpoints across finance, sports, food, images, dev tools etc. MIT license, 500k+ stars.",
+      "reel_use": "Data-driven reels: live stats, finance tickers, fun API facts"
     }
   ]
 }

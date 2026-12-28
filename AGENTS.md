@@ -30,7 +30,7 @@ All features implemented, tested, committed & pushed. Latest commit at time of w
 9. **Multi-select ZIP** — Select mode checkboxes + ZIP of selected (`/zip-selected`); per-job ZIP (`/job/<id>/zip`).
 10. **Persistence/UX** — `jobs.json` (keep 100, 7 days), `reels_meta.json`, refresh-safe active job resume, custom 404/413/500, `/health`, safe-URL checks, atomic writes, upload 500 MB limit.
 11. **Fonts** — `static/fonts/Hind-Regular.ttf` + `Hind-Medium.ttf` (OFL, license file included).
-12. **Reel Toolkit (Dec 27)** — `/toolkit` page + `/api/toolkit` listing 20 curated GitHub repos from `toolkit_repos.json` (AI Video & Skills, Animation & 3D, Core Engine). Search + category filter (`static/js/toolkit.js`); nav links on home/gallery; 3 new unit tests. Source: Instagram @skipthesub_ai reel.
+12. **Reel Toolkit (Dec 27)** — `/toolkit` page + `/api/toolkit` listing 21 curated GitHub repos from `toolkit_repos.json` (AI Video & Skills, Animation & 3D, Core Engine, APIs & Data). Search + category filter (`static/js/toolkit.js`); nav links on home/gallery; 3 new unit tests. Source: Instagram @skipthesub_ai reel. Public-apis repo added Dec 28.
 13. **MAX_CLIP_SEC 90 → 120** (app.py working-tree change kept): range/single lengths UI already listed 120 sec.
 
 ### Tested Facts
