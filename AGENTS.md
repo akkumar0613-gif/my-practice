@@ -90,3 +90,15 @@ curl -s http://127.0.0.1:8000/health
 - Per-job cancel + queue/worker, progress finer-grained
 - Public deployment hardening (auth, rate limits, SSRF DNS checks, HTTPS)
 - Playlist/batch URLs, 60fps / custom aspect ratios
+
+## 7. Public-APIs / API Reel Notes (Dec 28)
+- Added `public-apis` (github.com/public-apis/public-apis, 506k stars, MIT) to toolkit
+  as repo #21 in new "APIs & Data" category. Commit 5203f21.
+- `api_test.py` (project root) smoke-tests 5 free APIs from that list: cat (thecatapi),
+  dog (dog.ceo), crypto (coingecko) work; jokes (503 down), quotes (needs free api-ninjas key).
+- `reels/crypto_demo.mp4` = first API-data reel: 20s 1080x1920, live BTC/ETH from coingecko
+  via FFmpeg drawtext (Hind fonts, dark bg). Commit e86366d.
+- **Profit model = the reel's funnel**: public-apis is free (0 direct profit). Money comes
+  from (a) building bot/automation on top of the free APIs and selling the service, or
+  (b) audience growth — "Comment API → DM link" lead-magnet → followers → sponsorships/ads/
+  course selling. 506k stars = proof of demand, not revenue.
