@@ -98,6 +98,21 @@
           <span class="panel-title">Text overlays</span>
           <button type="button" id="addTextBtn" class="btn btn-sm btn-primary">＋ Text add karo</button>
         </div>
+        <div class="caption-gen">
+          <div class="caption-gen-title">✨ Auto Captions</div>
+          <textarea id="captionLines" class="editor-textarea" rows="3" placeholder="Har line ek caption (jaise:&#10;Aaj ka topic...&#10;Phir ye baat...&#10;Aur last line..."></textarea>
+          <div class="caption-gen-row">
+            <select id="captionStyle" class="editor-select caption-style-select" aria-label="Caption style">
+              <option value="subtle" selected>Subtle Premium</option>
+              <option value="glass">Glass Pill</option>
+              <option value="bold">Bold Outline</option>
+              <option value="neon">Neon Glow</option>
+              <option value="highlight">Highlight Pop</option>
+            </select>
+            <button type="button" id="makeCaptionsBtn" class="btn btn-sm btn-primary">Captions banao</button>
+          </div>
+          <small class="hint">Lines poori video par barabar distribute hongi — style baad me har caption par badal sakte ho.</small>
+        </div>
         <div id="textList" class="text-list">
           <div class="empty-note">Koi text nahi. "Text add karo" dabao — playhead wale time par text aayega.</div>
         </div>
@@ -138,7 +153,24 @@
 
       <!-- Audio tab -->
       <div id="tab-audio" class="tool-panel">
-        <div class="sub-label">Background music</div>
+        <div class="sub-label">🔍 Online trending music search</div>
+        <div class="music-search-row">
+          <input type="text" id="musicSearchInput" class="editor-input" placeholder="Song ya artist search karo..." autocomplete="off">
+          <button type="button" id="musicSearchBtn" class="btn btn-sm btn-primary">Search</button>
+        </div>
+        <div class="music-quick-chips" id="musicQuickChips">
+          <button type="button" class="fx-chip active" data-q="trending">🔥 Trending India</button>
+          <button type="button" class="fx-chip" data-q="bollywood hits">Bollywood</button>
+          <button type="button" class="fx-chip" data-q="punjabi hits">Punjabi</button>
+          <button type="button" class="fx-chip" data-q="arijit singh">Arijit Singh</button>
+          <button type="button" class="fx-chip" data-q="lofi chill">Lo-fi</button>
+          <button type="button" class="fx-chip" data-q="phonk">Phonk</button>
+          <button type="button" class="fx-chip" data-q="instrumental">Instrumental</button>
+        </div>
+        <div id="musicSearchResults" class="music-results"></div>
+        <small class="hint music-hint">iTunes ke 30 sec previews — free, reels ke liye perfect. Search se song "Use" karo.</small>
+
+        <div class="audio-divider"><span>ya apna audio upload karo</span></div>
         <label class="file-drop editor-upload small" for="musicInput">
           <input type="file" id="musicInput" accept="audio/*">
           <span class="file-drop-icon">🎵</span>

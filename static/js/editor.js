@@ -26,6 +26,13 @@
   const mediaInput = $("mediaInput");
   const textList = $("textList");
   const addTextBtn = $("addTextBtn");
+  const captionLines = $("captionLines");
+  const captionStyle = $("captionStyle");
+  const makeCaptionsBtn = $("makeCaptionsBtn");
+  const musicSearchInput = $("musicSearchInput");
+  const musicSearchBtn = $("musicSearchBtn");
+  const musicQuickChips = $("musicQuickChips");
+  const musicSearchResults = $("musicSearchResults");
   const filterChips = $("filterChips");
   const transitionChips = $("transitionChips");
   const blurBgToggle = $("blurBgToggle");
@@ -45,6 +52,25 @@
   const previewMusic = new Audio();
   previewMusic.loop = true;
   previewMusic.preload = "auto";
+
+  // Separate audio element for 30s iTunes previews in the search list
+  const musicPreviewAudio = new Audio();
+  musicPreviewAudio.preload = "none";
+
+  const TEXT_STYLE_DEFAULT_COLORS = {
+    subtle: "#ffffff",
+    glass: "#ffffff",
+    bold: "#ffffff",
+    neon: "#7df9ff",
+    highlight: "#ffe066",
+  };
+  const TEXT_STYLE_LABELS = {
+    subtle: "Subtle",
+    glass: "Glass",
+    bold: "Bold",
+    neon: "Neon",
+    highlight: "Highlight",
+  };
 
   let toastTimer = null;
 
@@ -226,21 +252,28 @@
     const active = state.texts.filter((t) => time >= t.start - 0.001 && time <= t.end + 0.001);
     const stageW = stage.clientWidth || 300;
     const key =
-      active.map((t) => `${t.id}:${t.text}:${t.x}:${t.y}:${t.size}:${t.color}:${t.bold}`).join("|") +
-      `::${Math.round(stageW)}`;
+      active
+        .map((t) => `${t.id}:${t.text}:${t.x}:${t.y}:${t.size}:${t.color}:${t.bold}:${t.style || "subtle"}`)
+        .join("|") + `::${Math.round(stageW)}`;
     if (!force && key === state.lastOverlayKey) return;
     state.lastOverlayKey = key;
 
     overlayLayer.innerHTML = "";
     active.forEach((t) => {
+      const style = t.style || "subtle";
       const el = document.createElement("div");
-      el.className = "preview-text";
+      el.className = `preview-text style-${style}`;
       el.textContent = t.text;
       el.style.left = `${t.x * 100}%`;
       el.style.top = `${t.y * 100}%`;
       el.style.fontSize = `${Math.max(6, (t.size * stageW) / 1080)}px`;
-      el.style.color = t.color;
-      el.style.fontWeight = t.bold ? "700" : "500";
+      if (style === "highlight") {
+        el.style.background = t.color;
+        el.style.color = "#0b1024";
+      } else {
+        el.style.color = t.color;
+      }
+      el.style.fontWeight = (t.bold || style === "bold" || style === "highlight") ? "700" : "500";
       overlayLayer.appendChild(el);
     });
   }
@@ -729,6 +762,7 @@
       size: 48,
       color: "#ffffff",
       bold: true,
+      style: "subtle",
     };
     state.texts.push(layer);
     renderTextList();
@@ -768,6 +802,17 @@
             <option value="bottom" ${positionName(t.y) === "bottom" ? "selected" : ""}>Bottom</option>
           </select>
         </div>
+        <div class="text-time-row">
+          <span>Style</span>
+          <select class="txt-style" title="Text style">
+            ${Object.keys(TEXT_STYLE_LABELS)
+              .map(
+                (k) =>
+                  `<option value="${k}" ${(t.style || "subtle") === k ? "selected" : ""}>${TEXT_STYLE_LABELS[k]}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
       `;
       const content = card.querySelector(".txt-content");
       const startEl = card.querySelector(".txt-start");
@@ -775,6 +820,7 @@
       const sizeEl = card.querySelector(".txt-size");
       const colorEl = card.querySelector(".txt-color");
       const posEl = card.querySelector(".txt-pos");
+      const styleEl = card.querySelector(".txt-style");
       const delBtn = card.querySelector(".txt-del");
 
       content.addEventListener("input", () => {
@@ -803,11 +849,21 @@
       });
       colorEl.addEventListener("input", () => {
         t.color = colorEl.value;
+        t.colorTouched = true;
         renderTextOverlay(state.playhead, true);
       });
       posEl.addEventListener("change", () => {
         t.x = 0.5;
         t.y = posEl.value === "top" ? 0.12 : posEl.value === "middle" ? 0.5 : 0.82;
+        renderTextOverlay(state.playhead, true);
+      });
+      styleEl.addEventListener("change", () => {
+        t.style = styleEl.value;
+        if (!t.colorTouched) {
+          t.color = TEXT_STYLE_DEFAULT_COLORS[t.style] || "#ffffff";
+          colorEl.value = t.color;
+        }
+        t.bold = t.style === "bold" || t.style === "highlight" || t.style === "subtle" ? true : t.bold;
         renderTextOverlay(state.playhead, true);
       });
       delBtn.addEventListener("click", () => {
@@ -817,6 +873,201 @@
       });
       textList.appendChild(card);
     });
+  }
+
+  // ---------- Auto captions ----------
+  function makeAutoCaptions() {
+    const raw = (captionLines.value || "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!raw.length) {
+      toast("Pehle captions ki lines likho (har line alag row me).");
+      return;
+    }
+    const lines = raw.slice(0, 20);
+    if (raw.length > 20) toast("Max 20 captions — extra lines skip kar di.");
+    const style = captionStyle.value || "subtle";
+    const total = Math.max(1, exportDuration() || totalDuration() || 3);
+    const slot = total / lines.length;
+    const minSlot = Math.min(slot, 1.2);
+    state.texts = lines.map((line, i) => {
+      const start = Number((i * slot).toFixed(2));
+      const end = Number(Math.min(total, (i + 1) * slot + (i === lines.length - 1 ? 0 : 0.04)).toFixed(2));
+      return {
+        id: uid(),
+        text: line,
+        start,
+        end: Math.max(start + Math.min(minSlot, 0.5), end),
+        x: 0.5,
+        y: 0.82,
+        size: style === "highlight" ? 54 : 50,
+        color: TEXT_STYLE_DEFAULT_COLORS[style] || "#ffffff",
+        bold: true,
+        style,
+      };
+    });
+    renderTextList();
+    renderTextOverlay(state.playhead, true);
+    toast(`${state.texts.length} captions add ho gaye ✨`);
+  }
+
+  // ---------- Online music search ----------
+  let musicSearchLoadedOnce = false;
+  let musicSearchSeq = 0;
+  let musicPreviewBtn = null;
+
+  function setMusicPreviewBtn(btn) {
+    if (musicPreviewBtn && musicPreviewBtn !== btn) {
+      musicPreviewBtn.textContent = "▶";
+    }
+    musicPreviewBtn = btn;
+    if (btn) btn.textContent = musicPreviewAudio.paused ? "▶" : "⏸";
+  }
+
+  musicPreviewAudio.addEventListener("ended", () => setMusicPreviewBtn(null));
+  musicPreviewAudio.addEventListener("pause", () => {
+    if (musicPreviewBtn) musicPreviewBtn.textContent = "▶";
+  });
+  musicPreviewAudio.addEventListener("play", () => {
+    if (musicPreviewBtn) musicPreviewBtn.textContent = "⏸";
+  });
+
+  function toggleMusicPreview(url, btn) {
+    if (musicPreviewBtn === btn && !musicPreviewAudio.paused) {
+      musicPreviewAudio.pause();
+      return;
+    }
+    if (state.playing) pause();
+    musicPreviewAudio.pause();
+    musicPreviewAudio.src = url;
+    musicPreviewAudio.currentTime = 0;
+    setMusicPreviewBtn(btn);
+    musicPreviewAudio.play().catch(() => {
+      toast("Preview play nahi hua — dobara try karo.");
+      setMusicPreviewBtn(null);
+    });
+  }
+
+  function renderMusicResults(results) {
+    if (!musicSearchResults) return;
+    if (!results || !results.length) {
+      musicSearchResults.innerHTML =
+        '<div class="music-note">Koi song nahi mila — dusra naam ya artist try karo.</div>';
+      return;
+    }
+    musicSearchResults.innerHTML = "";
+    results.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "music-result";
+
+      const cover = document.createElement("img");
+      cover.className = "music-cover";
+      cover.loading = "lazy";
+      cover.alt = "";
+      if (item.artwork) cover.src = item.artwork;
+
+      const meta = document.createElement("div");
+      meta.className = "music-meta";
+      const titleEl = document.createElement("div");
+      titleEl.className = "music-title";
+      titleEl.textContent = item.title || "Unknown";
+      const artistEl = document.createElement("div");
+      artistEl.className = "music-artist";
+      artistEl.textContent = item.artist || "";
+      meta.appendChild(titleEl);
+      meta.appendChild(artistEl);
+
+      const actions = document.createElement("div");
+      actions.className = "music-actions";
+
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "music-play-btn";
+      playBtn.title = "30 sec preview";
+      playBtn.textContent = "▶";
+      playBtn.addEventListener("click", () => {
+        if (!item.preview_url) return;
+        toggleMusicPreview(item.preview_url, playBtn);
+      });
+
+      const useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.className = "music-use-btn";
+      useBtn.textContent = "+ Use";
+      useBtn.addEventListener("click", async () => {
+        if (useBtn.disabled) return;
+        useBtn.disabled = true;
+        useBtn.textContent = "Adding...";
+        try {
+          const res = await fetch("/editor/music/add", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              preview_url: item.preview_url,
+              title: item.title,
+              artist: item.artist,
+            }),
+          });
+          let data = {};
+          try {
+            data = await res.json();
+          } catch (e) {}
+          if (!res.ok) throw new Error(data.error || "Music add nahi hua");
+          if (musicPreviewBtn === playBtn) {
+            musicPreviewAudio.pause();
+            setMusicPreviewBtn(null);
+          }
+          if (!state.assets.some((a) => a.asset === data.asset)) {
+            state.assets.push(data);
+            renderAssetList();
+          }
+          setMusic(data);
+          useBtn.textContent = "✓ Added";
+          toast("Music timeline me lag gaya 🎵");
+        } catch (e) {
+          useBtn.disabled = false;
+          useBtn.textContent = "+ Use";
+          toast(e.message || "Music add fail");
+        }
+      });
+
+      actions.appendChild(playBtn);
+      actions.appendChild(useBtn);
+      row.appendChild(cover);
+      row.appendChild(meta);
+      row.appendChild(actions);
+      musicSearchResults.appendChild(row);
+    });
+  }
+
+  async function runMusicSearch(query) {
+    if (!musicSearchResults) return;
+    if (musicPreviewBtn) {
+      musicPreviewAudio.pause();
+      setMusicPreviewBtn(null);
+    }
+    const seq = ++musicSearchSeq;
+    musicSearchResults.innerHTML = '<div class="music-note">🔎 Songs dhoondh rahe hain...</div>';
+    try {
+      const params = new URLSearchParams({ q: query || "trending", limit: "12" });
+      const res = await fetch(`/editor/music/search?${params.toString()}`);
+      const data = await res.json();
+      if (seq !== musicSearchSeq) return;
+      if (!res.ok) throw new Error(data.error || "Search fail ho gaya");
+      renderMusicResults(data.results || []);
+    } catch (e) {
+      if (seq !== musicSearchSeq) return;
+      musicSearchResults.innerHTML = `<div class="music-note">⚠️ ${esc(
+        e.message || "Search fail ho gaya. Internet check karo."
+      )}</div>`;
+    }
+  }
+
+  function loadTrendingOnce() {
+    if (musicSearchLoadedOnce) return;
+    musicSearchLoadedOnce = true;
+    runMusicSearch("trending");
   }
 
   // ---------- Export ----------
@@ -837,6 +1088,7 @@
         size: t.size,
         color: t.color,
         bold: t.bold,
+        style: t.style || "subtle",
       })),
       filter: state.filter,
       transition: state.transition,
@@ -1003,8 +1255,43 @@
       document.querySelectorAll(".tool-panel").forEach((p) => {
         p.classList.toggle("active", p.id === `tab-${name}`);
       });
+      if (name === "audio") loadTrendingOnce();
     });
   });
+
+  // Auto captions
+  if (makeCaptionsBtn) makeCaptionsBtn.addEventListener("click", makeAutoCaptions);
+
+  // Music search
+  if (musicSearchBtn) {
+    musicSearchBtn.addEventListener("click", () => {
+      const q = (musicSearchInput.value || "").trim() || "trending";
+      musicQuickChips.querySelectorAll(".fx-chip").forEach((c) => c.classList.remove("active"));
+      runMusicSearch(q);
+    });
+  }
+  if (musicSearchInput) {
+    musicSearchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const q = (musicSearchInput.value || "").trim() || "trending";
+        musicQuickChips.querySelectorAll(".fx-chip").forEach((c) => c.classList.remove("active"));
+        runMusicSearch(q);
+      }
+    });
+  }
+  if (musicQuickChips) {
+    musicQuickChips.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-q]");
+      if (!btn) return;
+      musicQuickChips.querySelectorAll(".fx-chip").forEach((c) =>
+        c.classList.toggle("active", c === btn)
+      );
+      const q = btn.dataset.q || "trending";
+      if (musicSearchInput) musicSearchInput.value = q === "trending" ? "" : q;
+      runMusicSearch(q);
+    });
+  }
 
   playBtn.addEventListener("click", () => {
     if (state.playing) pause();

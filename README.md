@@ -27,7 +27,7 @@ Local **Flask + FFmpeg** web app jo YouTube podcasts, documentaries ya apni vide
 | ☑️ **Multi-select ZIP** | Gallery mein Select mode → reels choose karo → **ZIP Download**. Har job ke saare shorts ka ZIP bhi available. |
 | 🕒 **Recent Shorts** | Home page par latest shorts preview + download. |
 | 💾 **Persistent state** | Jobs `jobs.json` mein (max 100, 7 din), reels metadata `reels_meta.json` mein. Page refresh par active job auto-resume. |
-| 🎞️ **CapCut-style Editor (PRO)** | `/editor` page — multi-clip timeline (trim, split at playhead, reorder, duplicate, delete), 7 color filters, transitions (fade/slide/circle), text overlays (position/size/color/timing), background music + volume, original audio mute, blur background, aspect ratio 9:16 / 1:1 / 16:9, 1080p MP4 export. Supports video + photo + audio assets. |
+| 🎞️ **CapCut-style Editor (PRO)** | `/editor` page — multi-clip timeline (trim, split at playhead, reorder, duplicate, delete), 7 color filters, transitions (fade/slide/circle), text overlays (5 premium styles: subtle/glass/bold/neon/highlight) + **auto captions** (lines ko video par barabar distribute karta hai), **online trending music search** (iTunes India most-played + keyword search, 30s previews free, 1-click Use) + own audio upload + volume + mute original, blur background, aspect ratio 9:16 / 1:1 / 16:9, 1080p MP4 export. |
 | 🧰 **Reel Toolkit** | `/toolkit` page par 21 curated GitHub repos (AI video, animation/3D, FFmpeg, free public APIs) — search + category filter, har card par description, "Reel use" tip aur GitHub link. Data `toolkit_repos.json` mein; JSON API `/api/toolkit`. |
 | 🛡️ **Safety** | Safe filename, path-traversal guards, URL scheme/private-host checks, 500 MB limit, atomic writes, custom 404/413/500 pages, Hindi-friendly error messages. |
 
@@ -149,7 +149,11 @@ Phir browser kholo: **http://127.0.0.1:8000** (Gallery: `/gallery`, Health: `/he
 | GET | `/editor` | CapCut-style editor page |
 | POST | `/editor/upload` | FormData `file` (video/audio/image) → `{asset, name, kind, duration, width, height, url}` |
 | GET | `/editor/asset/<filename>` | Editor media asset stream |
+| GET | `/editor/music/search?q=&limit=` | Online music search — empty/`trending` = India most-played, warna keyword (iTunes Search API, free, 10 min cache) → `{query, results:[{title, artist, artwork, preview_url, track_id}]}` |
+| POST | `/editor/music/add` | JSON `{preview_url, title, artist}` → iTunes 30s preview download into `editor_assets/` → audio asset object |
 | POST | `/editor/export` | JSON project (`clips[{asset,start,duration}]`, `texts[]`, `filter`, `transition`, `aspect`, `blur_bg`, `music{asset,volume}`, `mute_original`, `title`) → `{job_id}` (poll `/job/<id>`) |
+
+**Editor text styles:** `subtle, glass, bold, neon, highlight` (FFmpeg drawtext boxes/borders/shadows + matching CSS preview). **Music:** iTunes previews only (`audio-ssl.itunes.apple.com` whitelist, max 15MB, cached 10 min).
 
 **Limits:** `MAX_FILE_SIZE_MB=500`, `MAX_SINGLE_SEC=120`, auto `MAX_CLIPS=5`, `MAX_CLIP_SEC=120`,
 range `MAX_RANGE_CLIPS=12`, editor `MAX_EDITOR_CLIPS=30` / `MAX_EDITOR_TEXTS=20`, `MAX_TITLE_LEN=80`,

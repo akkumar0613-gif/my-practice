@@ -67,10 +67,16 @@ EDITOR_FILTERS = {
     "vintage": "curves=preset=vintage,eq=saturation=0.85",
 }
 EDITOR_TRANSITIONS = {"none": None, "fade": "fade", "slide": "slideleft", "circle": "circleopen"}
+EDITOR_TEXT_STYLES = ("subtle", "glass", "bold", "neon", "highlight")
 EDITOR_TRANSITION_SEC = 0.35
 MAX_EDITOR_CLIPS = 30
 MAX_EDITOR_TEXTS = 20
 MAX_EDITOR_CLIP_SEC = 1800.0
+MAX_MUSIC_PREVIEW_BYTES = 15 * 1024 * 1024
+MUSIC_ALLOWED_HOSTS = ("audio-ssl.itunes.apple.com", "itunes.apple.com", "mzstatic.com", "apple.com")
+MUSIC_CACHE_TTL = 600  # 10 min
+MUSIC_CACHE = {}
+MUSIC_CACHE_LOCK = threading.Lock()
 
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE_MB * 1024 * 1024
 
@@ -794,6 +800,9 @@ def normalize_editor_project(project):
             color = str(t.get("color") or "#ffffff")
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
                 color = "#ffffff"
+            style = str(t.get("style") or "subtle")
+            if style not in EDITOR_TEXT_STYLES:
+                style = "subtle"
             texts.append({
                 "text": text,
                 "start": round(ts, 3),
@@ -803,6 +812,7 @@ def normalize_editor_project(project):
                 "y": round(min(1.0, max(0.0, ty)), 3),
                 "color": color,
                 "bold": bool(t.get("bold")),
+                "style": style,
             })
 
     filt = str(project.get("filter") or "none")
@@ -841,24 +851,237 @@ def normalize_editor_project(project):
 
 
 def build_editor_text_filter(tf_path, text, out_w):
-    """One FFmpeg drawtext filter string for an editor text layer."""
-    font = pick_font(bold=text.get("bold", False)) or ""
+    """One FFmpeg drawtext filter string for an editor text layer (style-aware)."""
+    font = pick_font(bold=text.get("bold", False) or text.get("style") in ("bold", "highlight")) or ""
     fontsize = max(12, int(round(float(text["size"]) * out_w / 1080.0)))
-    color = "#" + str(text["color"]).lstrip("#")
-    color = "0x" + color[1:]
+    color = "0x" + str(text.get("color") or "#ffffff").lstrip("#")
+    style = text.get("style") or "subtle"
+    if style not in EDITOR_TEXT_STYLES:
+        style = "subtle"
+
     parts = [
         f"textfile='{escape_filter_path(tf_path)}'",
         "expansion=none",
         f"fontsize={fontsize}",
-        f"fontcolor={color}",
         f"x=(w-text_w)*{float(text['x']):.4f}",
         f"y=(h-text_h)*{float(text['y']):.4f}",
-        "box=1", "boxcolor=black@0.42", "boxborderw=12",
         f"enable='between(t,{float(text['start']):.3f},{float(text['end']):.3f})'",
     ]
+    if style == "highlight":
+        # Accent background pill with dark text
+        parts += [
+            "fontcolor=0x0b1024",
+            "box=1", f"boxcolor={color}@0.95", "boxborderw=10",
+            "shadowcolor=black@0.35", "shadowx=0", "shadowy=3",
+        ]
+    elif style == "glass":
+        parts += [
+            f"fontcolor={color}",
+            "box=1", "boxcolor=black@0.36", "boxborderw=14",
+            "shadowcolor=black@0.45", "shadowx=0", "shadowy=2",
+        ]
+    elif style == "bold":
+        parts += [
+            f"fontcolor={color}",
+            "borderw=5", "bordercolor=black@0.85",
+            "shadowcolor=black@0.55", "shadowx=0", "shadowy=4",
+        ]
+    elif style == "neon":
+        parts += [
+            f"fontcolor={color}",
+            "borderw=2", f"bordercolor={color}@0.95",
+            f"shadowcolor={color}@0.9", "shadowx=2", "shadowy=2",
+        ]
+    else:  # subtle
+        parts += [
+            f"fontcolor={color}",
+            "shadowcolor=black@0.75", "shadowx=0", "shadowy=3",
+        ]
     if font:
         parts.insert(2, f"fontfile='{escape_filter_path(font)}'")
     return "drawtext=" + ":".join(parts)
+
+
+# ------------------- Online music search (iTunes / Apple Music previews) -------------------
+
+def _music_json(url, timeout=12):
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 (ReelMaker local editor)"}
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def _music_result(title, artist, artwork, preview, track_id=""):
+    return {
+        "title": str(title or "Unknown")[:120],
+        "artist": str(artist or "")[:120],
+        "artwork": str(artwork or ""),
+        "preview_url": str(preview or ""),
+        "track_id": str(track_id or ""),
+    }
+
+
+def _itunes_search_music(query, limit=12):
+    params = urllib.parse.urlencode({
+        "term": query, "media": "music", "entity": "song",
+        "limit": max(1, min(25, int(limit))), "country": "in",
+    })
+    data = _music_json(f"https://itunes.apple.com/search?{params}")
+    out = []
+    for r in data.get("results", []):
+        if r.get("kind") != "song":
+            continue
+        preview = r.get("previewUrl") or ""
+        if not preview.startswith("https://"):
+            continue
+        artwork = (r.get("artworkUrl100") or "").replace("100x100bb", "200x200bb")
+        out.append(_music_result(
+            r.get("trackName"), r.get("artistName"), artwork, preview, r.get("trackId", "")
+        ))
+    return out
+
+
+def _itunes_trending_music(limit=12):
+    """India most-played songs feed → lookup previews in one batch request."""
+    data = _music_json(
+        f"https://rss.applemarketingtools.com/api/v2/in/music/most-played/{max(1, min(25, int(limit)))}/songs.json"
+    )
+    feed = data.get("feed") or {}
+    entries = feed.get("results")
+    if entries is None:
+        entries = feed.get("entry") or []
+    ids = []
+    base = {}
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        if "im:name" in e:  # legacy feed format fallback
+            name = (e.get("im:name") or {}).get("label") or ""
+            artist = (e.get("im:artist") or {}).get("label") or ""
+            img_list = e.get("im:image") or []
+            artwork = img_list[-1].get("label") if img_list else ""
+            rid = str(e.get("id", {}).get("attributes", {}).get("im:id") or "")
+        else:
+            name = e.get("name") or ""
+            artist = e.get("artistName") or ""
+            artwork = e.get("artworkUrl100") or ""
+            rid = str(e.get("id") or "")
+        if not rid or not name:
+            continue
+        ids.append(rid)
+        base[rid] = (name, artist, artwork)
+    if not ids:
+        return []
+    look = _music_json(
+        "https://itunes.apple.com/lookup?country=in&id=" + ",".join(ids[:25])
+    )
+    by_id = {}
+    for r in look.get("results", []):
+        if r.get("kind") != "song":
+            continue
+        preview = r.get("previewUrl") or ""
+        if not preview.startswith("https://"):
+            continue
+        by_id[str(r.get("trackId"))] = r
+    out = []
+    for rid in ids:
+        r = by_id.get(rid)
+        if not r:
+            continue
+        name, artist, artwork = base[rid]
+        artwork2 = (r.get("artworkUrl100") or artwork or "").replace("100x100bb", "200x200bb")
+        out.append(_music_result(
+            r.get("trackName") or name, r.get("artistName") or artist,
+            artwork2, r.get("previewUrl"), rid,
+        ))
+    return out
+
+
+def search_editor_music(query, limit=12):
+    """Search trending / songs; cached in memory for 10 minutes."""
+    q = " ".join(str(query or "").strip().split())[:80]
+    key = (q or "trending").lower()
+    now = time.time()
+    with MUSIC_CACHE_LOCK:
+        cached = MUSIC_CACHE.get(key)
+        if cached and now - cached[0] < MUSIC_CACHE_TTL:
+            return cached[1]
+
+    result = []
+    if not q or key in ("trending", "trending india", "top songs", "most played"):
+        try:
+            result = _itunes_trending_music(limit)
+        except Exception:
+            result = []
+        if not result:
+            try:
+                result = _itunes_search_music("bollywood hits", limit)
+            except Exception:
+                result = []
+    else:
+        try:
+            result = _itunes_search_music(q, limit)
+        except Exception:
+            result = []
+
+    if result:
+        with MUSIC_CACHE_LOCK:
+            if len(MUSIC_CACHE) > 60:
+                MUSIC_CACHE.clear()
+            MUSIC_CACHE[key] = (now, result)
+    return result
+
+
+def _music_url_allowed(url):
+    try:
+        p = urllib.parse.urlparse(str(url or ""))
+        if p.scheme != "https" or not p.hostname:
+            return False
+        host = p.hostname.lower()
+        return any(host == h or host.endswith("." + h) for h in MUSIC_ALLOWED_HOSTS)
+    except Exception:
+        return False
+
+
+def download_music_preview(url, title="", artist=""):
+    """Download an iTunes preview clip into editor_assets/ (validated + size-capped)."""
+    if not _music_url_allowed(url):
+        raise Exception("Ye music link supported nahi hai (sirf iTunes preview links).")
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 (ReelMaker local editor)"}
+    )
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        data = resp.read(MAX_MUSIC_PREVIEW_BYTES + 1)
+    if not data or len(data) > MAX_MUSIC_PREVIEW_BYTES:
+        raise Exception("Preview file bahut badi hai ya khali hai.")
+    ext = os.path.splitext(urllib.parse.urlparse(url).path)[1].lower()
+    if ext not in (".m4a", ".mp3", ".aac", ".mp4", ".wav", ".ogg"):
+        ext = ".m4a"
+    stored = f"music_{uuid.uuid4().hex[:8]}{ext}"
+    dest = os.path.join(EDITOR_DIR, stored)
+    with open(dest, "wb") as f:
+        f.write(data)
+    try:
+        duration = get_video_duration(dest)
+        if duration <= 0:
+            raise Exception("Audio file valid nahi hai.")
+    except Exception:
+        try:
+            os.remove(dest)
+        except Exception:
+            pass
+        raise
+    display = f"{title} - {artist}".strip(" -")[:80] or "Trending Audio"
+    return {
+        "asset": stored,
+        "name": display,
+        "kind": "audio",
+        "duration": round(duration, 2),
+        "width": 0,
+        "height": 0,
+        "url": url_for("editor_asset", filename=stored),
+    }
 
 
 def run_editor_job(job_id, project):
@@ -1767,6 +1990,38 @@ def editor_asset(filename):
     if not path:
         return "Asset nahi mila", 404
     return send_file(path, conditional=True)
+
+
+@app.route("/editor/music/search")
+def editor_music_search():
+    """Online song search — trending India or keyword (iTunes 30s previews, free)."""
+    q = request.args.get("q", "")
+    limit = request.args.get("limit", "12")
+    try:
+        limit_n = max(1, min(25, int(limit)))
+    except (TypeError, ValueError):
+        limit_n = 12
+    try:
+        results = search_editor_music(q, limit_n)
+    except Exception as e:
+        return jsonify({"error": f"Music search fail: {e}", "results": []}), 502
+    return jsonify({"query": q or "trending", "results": results})
+
+
+@app.route("/editor/music/add", methods=["POST"])
+def editor_music_add():
+    """Download a selected iTunes preview into editor_assets and return an audio asset."""
+    payload = request.get_json(silent=True) or {}
+    url = str(payload.get("preview_url") or "").strip()
+    title = str(payload.get("title") or "").strip()
+    artist = str(payload.get("artist") or "").strip()
+    if not url:
+        return jsonify({"error": "Music preview link missing hai."}), 400
+    try:
+        asset = download_music_preview(url, title, artist)
+    except Exception as e:
+        return jsonify({"error": f"Music add fail: {e}"}), 400
+    return jsonify(asset)
 
 
 @app.route("/editor/export", methods=["POST"])

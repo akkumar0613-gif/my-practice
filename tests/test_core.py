@@ -303,6 +303,31 @@ class EditorHelperTests(unittest.TestCase):
         })
         self.assertTrue(err)
 
+    def test_editor_text_styles(self):
+        self.assertEqual(app.EDITOR_TEXT_STYLES, ("subtle", "glass", "bold", "neon", "highlight"))
+        base = {"text": "hi", "start": 0, "end": 1, "x": 0.5, "y": 0.8,
+                "size": 48, "color": "#ffe066", "bold": True}
+        glass = app.build_editor_text_filter("/tmp/x.txt", {**base, "style": "glass"}, 1080)
+        self.assertIn("boxcolor=black@0.36", glass)
+        hl = app.build_editor_text_filter("/tmp/x.txt", {**base, "style": "highlight"}, 1080)
+        self.assertIn("boxcolor=0xffe066@0.95", hl)
+        self.assertIn("fontcolor=0x0b1024", hl)
+        neon = app.build_editor_text_filter("/tmp/x.txt", {**base, "style": "neon"}, 1080)
+        self.assertIn("shadowcolor=0xffe066@0.9", neon)
+        # unknown style falls back to subtle
+        unk = app.build_editor_text_filter("/tmp/x.txt", {**base, "style": "wat"}, 1080)
+        self.assertIn("fontcolor=0xffe066", unk)
+        self.assertNotIn("box=1", unk)
+
+    def test_music_url_allowed(self):
+        self.assertTrue(app._music_url_allowed(
+            "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/ab/cd/x.m4a"))
+        self.assertFalse(app._music_url_allowed("http://audio-ssl.itunes.apple.com/x.m4a"))
+        self.assertFalse(app._music_url_allowed("https://evil.com/x.m4a"))
+        self.assertFalse(app._music_url_allowed("https://audio-ssl.itunes.apple.com.evil.com/x.m4a"))
+        self.assertFalse(app._music_url_allowed("https://127.0.0.1/x.m4a"))
+        self.assertFalse(app._music_url_allowed(""))
+
     def test_editor_asset_kind(self):
         self.assertEqual(app.editor_asset_kind("a.mp4"), "video")
         self.assertEqual(app.editor_asset_kind("a.mp3"), "audio")
