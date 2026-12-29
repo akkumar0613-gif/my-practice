@@ -432,6 +432,30 @@ class WatermarkDetectionTests(unittest.TestCase):
             _sh.rmtree(tmp, ignore_errors=True)
 
 
+class PwaManifestTests(unittest.TestCase):
+    def test_manifest_has_reel_maker_name_and_icons(self):
+        import json
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(base, "static", "manifest.webmanifest"), encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(data["name"], "Reel Maker")
+        self.assertEqual(data["short_name"], "Reel Maker")
+        self.assertEqual(data["start_url"], "/")
+        self.assertEqual(data["display"], "standalone")
+        sizes = {icon["sizes"] for icon in data["icons"]}
+        self.assertIn("192x192", sizes)
+        self.assertIn("512x512", sizes)
+        client = app.app.test_client()
+        res = client.get("/manifest.webmanifest")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("Reel Maker", res.get_data(as_text=True))
+        sw = client.get("/sw.js")
+        self.assertEqual(sw.status_code, 200)
+        home = client.get("/")
+        self.assertIn('rel="manifest"', home.get_data(as_text=True))
+        self.assertIn("Reel Maker", home.get_data(as_text=True))
+
+
 class LimitConstantsTests(unittest.TestCase):
     def test_limits_present(self):
         self.assertEqual(app.MAX_RANGE_CLIPS, 12)

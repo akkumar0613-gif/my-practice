@@ -2529,6 +2529,24 @@ def editor_export():
     return jsonify({"job_id": job_id, "status": "queued"})
 
 
+@app.route("/manifest.webmanifest")
+def pwa_manifest():
+    return send_file(
+        os.path.join(BASE_DIR, "static", "manifest.webmanifest"),
+        mimetype="application/manifest+json",
+        max_age=0,
+    )
+
+
+@app.route("/sw.js")
+def pwa_service_worker():
+    return send_file(
+        os.path.join(BASE_DIR, "static", "sw.js"),
+        mimetype="application/javascript",
+        max_age=0,
+    )
+
+
 @app.route("/health")
 def health():
     ytdlp_ok = False

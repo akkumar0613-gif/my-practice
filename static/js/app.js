@@ -21,6 +21,23 @@ const removeWm = document.getElementById("remove_wm");
 const removeAudio = document.getElementById("remove_audio");
 const deepClean = document.getElementById("deep_clean");
 
+// Watermark / handle naam browser mein save — next time link kholte hi auto-fill
+const savedWmInput = document.getElementById("watermark");
+const SAVED_WM_KEY = "reelmaker_watermark";
+if (savedWmInput) {
+  try {
+    const savedWm = localStorage.getItem(SAVED_WM_KEY);
+    if (savedWm && !savedWmInput.value) savedWmInput.value = savedWm;
+    savedWmInput.addEventListener("input", () => {
+      try {
+        const val = savedWmInput.value.trim();
+        if (val) localStorage.setItem(SAVED_WM_KEY, val);
+        else localStorage.removeItem(SAVED_WM_KEY);
+      } catch (_) {}
+    });
+  } catch (_) {}
+}
+
 const ACTIVE_JOB_KEY = "reelmaker_active_job";
 const MAX_MB = Number(window.REELMAKER_MAX_MB || 500);
 const MAX_POLL_ERRORS = 8;
