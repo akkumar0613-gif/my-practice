@@ -537,27 +537,29 @@ def _sample_rgb_arrays(video_path, count=18, width=320):
     times = [lo + (hi - lo) * i / max(1, count - 1) for i in range(count)]
 
     def grab(t):
-        cmd = [
-            "ffmpeg", "-v", "error",
-            "-ss", f"{t:.3f}", "-i", video_path,
-            "-frames:v", "1",
-            "-vf", f"scale={width}:-2",
-            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
-        ]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=45)
-            if proc.returncode != 0 or not proc.stdout:
-                return None
-            data = proc.stdout
-            frame_px = width * 3
-            if len(data) % frame_px:
-                return None
-            h = len(data) // frame_px
-            if h < 8:
-                return None
-            return np.frombuffer(data, dtype=np.uint8).reshape(h, width, 3).astype(np.float32)
-        except Exception:
-            return None
+        for extra in ([], ["-noaccurate_seek"]):
+            cmd = [
+                "ffmpeg", "-v", "error",
+                *extra, "-ss", f"{t:.3f}", "-i", video_path,
+                "-frames:v", "1",
+                "-vf", f"scale={width}:-2",
+                "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+            ]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=12)
+                if proc.returncode != 0 or not proc.stdout:
+                    continue
+                data = proc.stdout
+                frame_px = width * 3
+                if len(data) % frame_px:
+                    continue
+                h = len(data) // frame_px
+                if h < 8:
+                    continue
+                return np.frombuffer(data, dtype=np.uint8).reshape(h, width, 3).astype(np.float32)
+            except Exception:
+                continue
+        return None
 
     try:
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -672,7 +674,68 @@ def _merge_wm_boxes(boxes, gap_x, gap_y):
     return boxes
 
 
-def _detect_watermark_items(video_path):
+def _detect_white_overlay_rects(arr, sx, sy, orig_w, orig_h):
+    """Detect bright/white overlay icons & handles anywhere near frame edges.
+
+    Works for full-frame videos and overlays on moving video content: finds white-ish
+    pixels that persist or alternate at the same spot across sampled frames, groups
+    them, and returns full-res rects (x, y, w, h). Centered always-on titles and
+    large moving bright video regions are ignored.
+    """
+    try:
+        import numpy as np  # noqa: F401
+    except Exception:
+        return []
+    n, h, w = arr.shape[:3]
+    white = arr.min(axis=3) > 160  # near-white glyph pixels (icon outline / @handle)
+    bcnt = white.sum(axis=0)
+    frame_area = float(w * h)
+    pad_x = max(4, int(orig_w * 0.004))
+    pad_y = max(5, int(orig_h * 0.003))
+    out = []
+    masks = (
+        ((bcnt >= 2) & (bcnt <= int(n * 0.75)), False),  # alternating / pop-up icons
+        (bcnt >= max(3, int(n * 0.8)), True),             # always-on corner icons
+    )
+    for mask, corner_only in masks:
+        blobs = _mask_components(mask, dilate=2, min_raw=40)
+        boxes = []
+        for bx0, by0, bx1, by1, _raw in blobs:
+            bw = bx1 - bx0 + 1
+            bh = by1 - by0 + 1
+            area = bw * bh
+            if area < frame_area * 0.0008 or area > frame_area * 0.08:
+                continue
+            if bw > w * 0.55 or bh > h * 0.30:
+                continue
+            cx = (bx0 + bx1 + 1) / 2.0 / w
+            cy = (by0 + by1 + 1) / 2.0 / h
+            if corner_only:
+                if not (cx <= 0.30 or cx >= 0.70):
+                    continue
+            else:
+                if not (cx <= 0.30 or cx >= 0.70 or cy <= 0.20 or cy >= 0.80):
+                    continue
+            boxes.append((bx0, by0, bx1 + 1, by1 + 1))
+        if not boxes:
+            continue
+        boxes = _merge_wm_boxes(boxes, gap_x=int(w * 0.045), gap_y=int(h * 0.045))
+        for bx0, by0, bx1, by1 in boxes:
+            bw = (bx1 - bx0) * sx
+            bh = (by1 - by0) * sy
+            if bw * bh > orig_w * orig_h * 0.12:
+                continue
+            x = max(1, int(bx0 * sx) - pad_x)
+            y = max(1, int(by0 * sy) - pad_y)
+            x2 = min(orig_w - 1, int(math.ceil(bx1 * sx)) + pad_x)
+            y2 = min(orig_h - 1, int(math.ceil(by1 * sy)) + pad_y)
+            if x2 - x >= 8 and y2 - y >= 8:
+                out.append((x, y, x2 - x, y2 - y))
+    return out
+
+
+def _detect_watermark_items(video_path, deep_clean=True):
+
     """Detect existing watermark/logo areas with clone-patch info.
 
     Returns list of {"rect": (x, y, w, h), "patch": (sx, sy) | None} in source pixels.
@@ -707,9 +770,6 @@ def _detect_watermark_items(video_path):
         bars.append((0, top_h))
     if (h - bot_y) >= min_bar:
         bars.append((bot_y, h))
-    if not bars:
-        r = detect_watermark_region(video_path)
-        return [{"rect": r, "patch": None}] if r else []
 
     orig_w, orig_h = get_video_dimensions(video_path)
     if orig_w <= 0 or orig_h <= 0:
@@ -768,9 +828,6 @@ def _detect_watermark_items(video_path):
                     if not in_corner or bw > w * 0.55:
                         continue
                 regions.append((bx0, by0 + bar_y0, bx1, by1 + bar_y0, bi, trim_l, trim_r))
-    if not regions:
-        r = detect_watermark_region(video_path)
-        return [{"rect": r, "patch": None}] if r else []
 
     pad_x = max(4, int(orig_w * 0.004))
     pad_y = max(5, int(orig_h * 0.003))
@@ -786,6 +843,18 @@ def _detect_watermark_items(video_path):
         y2 = min(bar_f1 - 2, int(math.ceil(by1 * sy)) + pad_y)
         if x2 - x >= 8 and y2 - y >= 8:
             full_rects.append((x, y, x2 - x, y2 - y))
+
+    # Deep clean: also catch Instagram/social icons on the video area or full-frame videos
+    if deep_clean:
+        bar_spans = [
+            (int(round(y0 * sy)), int(round(y1 * sy))) for y0, y1 in bars
+        ]
+        for gx, gy, gw, gh in _detect_white_overlay_rects(arr, sx, sy, orig_w, orig_h):
+            cyg = gy + gh / 2.0
+            if any(f0 <= cyg <= f1 for f0, f1 in bar_spans):
+                continue  # already handled with clone-patch by the bar detector
+            full_rects.append((gx, gy, gw, gh))
+
     if not full_rects:
         r = detect_watermark_region(video_path)
         return [{"rect": r, "patch": None}] if r else []
@@ -2006,7 +2075,7 @@ def _ext_from_url(url):
 def run_job(job_id, source_path, source_title, mode, title, duration_str,
             start_time_str, clip_len_str, num_clips_str, add_blur, watermark="",
             range_start_str="", range_end_str="", remove_wm=False, wm_coords=None,
-            remove_audio=False):
+            remove_audio=False, deep_clean=True):
     """Process a downloaded/uploaded video into reels (auto, single, or time range)."""
     try:
         update_job(job_id, status="processing", progress=15,
@@ -2020,7 +2089,7 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
         if remove_wm and not wm_coords:
             update_job(job_id, progress=18,
                        message="Watermark/logo automatic detect ho raha hai (frame analysis)...")
-            detected = _detect_watermark_items(source_path)
+            detected = _detect_watermark_items(source_path, deep_clean=deep_clean)
             if detected:
                 wm_coords = detected
             else:
@@ -2156,7 +2225,8 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
 
 
 def start_url_job(job_id, url, mode, title, duration, start_time, clip_len, num_clips, add_blur, watermark="",
-                  range_start="", range_end="", remove_wm=False, wm_coords=None, remove_audio=False):
+                  range_start="", range_end="", remove_wm=False, wm_coords=None, remove_audio=False,
+                  deep_clean=True):
     base = os.path.join(UPLOAD_FOLDER, f"{job_id}_src")
     source_path = None
     try:
@@ -2167,7 +2237,7 @@ def start_url_job(job_id, url, mode, title, duration, start_time, clip_len, num_
                    message="Download complete! Ab process ho raha hai...")
         run_job(job_id, source_path, video_title, mode, title, duration,
                 start_time, clip_len, num_clips, add_blur, watermark,
-                range_start, range_end, remove_wm, wm_coords, remove_audio)
+                range_start, range_end, remove_wm, wm_coords, remove_audio, deep_clean)
     except Exception as e:
         update_job(job_id, status="error", message=str(e), error=str(e))
     finally:
@@ -2514,6 +2584,8 @@ def upload():
     wm_w = (request.form.get("wm_w") or payload.get("wm_w") or "").strip()
     wm_h = (request.form.get("wm_h") or payload.get("wm_h") or "").strip()
     remove_audio = (request.form.get("remove_audio") or payload.get("remove_audio") or "false").lower() in ("true", "1", "on", "yes")
+    deep_clean = (request.form.get("deep_clean") if "deep_clean" in request.form else payload.get("deep_clean", "true"))
+    deep_clean = str(deep_clean).lower() in ("true", "1", "on", "yes")
 
     wm_coords = None
     if remove_wm and any(v for v in (wm_x, wm_y, wm_w, wm_h)):
@@ -2553,7 +2625,7 @@ def upload():
             target=run_job,
             args=(job_id, input_path, "", mode, title, duration,
                   start_time, clip_len, num_clips, add_blur, watermark,
-                  range_start, range_end, remove_wm, wm_coords, remove_audio),
+                  range_start, range_end, remove_wm, wm_coords, remove_audio, deep_clean),
             daemon=True,
         )
         t.start()
@@ -2581,7 +2653,7 @@ def upload():
     t = threading.Thread(
         target=start_url_job,
         args=(job_id, url, mode, title, duration, start_time, clip_len, num_clips, add_blur, watermark,
-              range_start, range_end, remove_wm, wm_coords, remove_audio),
+              range_start, range_end, remove_wm, wm_coords, remove_audio, deep_clean),
         daemon=True,
     )
     t.start()

@@ -361,6 +361,33 @@ class WatermarkDetectionTests(unittest.TestCase):
         self.assertEqual(merged[0], [0, 0, 25, 10])
         self.assertEqual(len(app._merge_wm_boxes(boxes, gap_x=2, gap_y=2)), 3)
 
+    def test_detect_white_overlay_rects_any_corner(self):
+        import numpy as np
+        rng = np.random.default_rng(7)
+        n, h, w = 18, 200, 120
+        arr = rng.integers(25, 85, size=(n, h, w, 3)).astype(np.float32)
+        # Alternating Instagram-style icon in top-right (present in 9/18 frames)
+        for i in range(0, n, 2):
+            arr[i, 10:22, 100:114, :] = 255
+        # Always-on logo in top-left corner
+        arr[:, 6:14, 6:16, :] = 250
+        # Always-on centered title (must be preserved)
+        arr[:, 88:102, 28:92, :] = 255
+        # Moving bright blob inside the video area (must NOT be flagged)
+        for i in range(n):
+            x0 = (i * 7) % (w - 12)
+            arr[i, 110:122, x0:x0 + 10, :] = 255
+        rects = app._detect_white_overlay_rects(arr, 1.0, 1.0, w, h)
+        self.assertGreaterEqual(len(rects), 2)
+
+        def overlaps(r, x0, y0, x1, y1):
+            rx, ry, rw, rh = r
+            return rx < x1 and rx + rw > x0 and ry < y1 and ry + rh > y0
+
+        self.assertTrue(any(overlaps(r, 100, 10, 114, 22) for r in rects))
+        self.assertTrue(any(overlaps(r, 6, 6, 16, 14) for r in rects))
+        self.assertFalse(any(overlaps(r, 28, 88, 92, 102) for r in rects))
+
     def test_detect_letterboxed_watermark_regions(self):
         import shutil
         import subprocess

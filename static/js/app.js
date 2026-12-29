@@ -19,6 +19,7 @@ const clearUrlBtn = document.getElementById("clearUrlBtn");
 const toastEl = document.getElementById("toast");
 const removeWm = document.getElementById("remove_wm");
 const removeAudio = document.getElementById("remove_audio");
+const deepClean = document.getElementById("deep_clean");
 
 const ACTIVE_JOB_KEY = "reelmaker_active_job";
 const MAX_MB = Number(window.REELMAKER_MAX_MB || 500);
@@ -524,6 +525,7 @@ form.addEventListener("submit", async (e) => {
     fd.append("add_blur", document.getElementById("add_blur").checked ? "true" : "false");
 
     fd.append("remove_wm", removeWm ? removeWm.checked : false);
+    fd.append("deep_clean", deepClean ? deepClean.checked : true);
     fd.append("remove_audio", removeAudio ? removeAudio.checked : false);
 
     if (mode === "auto") {
