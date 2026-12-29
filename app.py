@@ -520,7 +520,7 @@ def wm_rect_list(wm_coords):
     return [it["rect"] for it in normalize_wm_items(wm_coords)]
 
 
-def _sample_rgb_arrays(video_path, count=18, width=320):
+def _sample_rgb_arrays(video_path, count=14, width=320):
     """Extract evenly spaced RGB frames as float32 numpy arrays (fast seeks, rawvideo)."""
     try:
         import numpy as np
@@ -546,7 +546,7 @@ def _sample_rgb_arrays(video_path, count=18, width=320):
                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
             ]
             try:
-                proc = subprocess.run(cmd, capture_output=True, timeout=12)
+                proc = subprocess.run(cmd, capture_output=True, timeout=10)
                 if proc.returncode != 0 or not proc.stdout:
                     continue
                 data = proc.stdout
@@ -558,6 +558,7 @@ def _sample_rgb_arrays(video_path, count=18, width=320):
                     continue
                 return np.frombuffer(data, dtype=np.uint8).reshape(h, width, 3).astype(np.float32)
             except Exception:
+                # Slow seek/frame — try fast noaccurate_seek; if that fails too skip frame
                 continue
         return None
 
@@ -687,7 +688,7 @@ def _detect_white_overlay_rects(arr, sx, sy, orig_w, orig_h):
     except Exception:
         return []
     n, h, w = arr.shape[:3]
-    white = arr.min(axis=3) > 160  # near-white glyph pixels (icon outline / @handle)
+    white = arr.min(axis=3) > 200  # pure white glyph pixels (icon outline / @handle)
     bcnt = white.sum(axis=0)
     frame_area = float(w * h)
     pad_x = max(4, int(orig_w * 0.004))
@@ -748,7 +749,7 @@ def _detect_watermark_items(video_path, deep_clean=True):
     except Exception:
         r = detect_watermark_region(video_path)
         return [{"rect": r, "patch": None}] if r else []
-    arr = _sample_rgb_arrays(video_path, count=18, width=320)
+    arr = _sample_rgb_arrays(video_path, count=14, width=320)
     if arr is None:
         r = detect_watermark_region(video_path)
         return [{"rect": r, "patch": None}] if r else []
@@ -863,15 +864,15 @@ def _detect_watermark_items(video_path, deep_clean=True):
     for rx, ry, rw, rh in full_rects:
         rx2, ry2 = rx + rw, ry + rh
         hit = None
-        for i, (mx, my, mw, mh) in enumerate(merged):
-            if rx <= mx + mw and rx2 >= mx and ry <= my + mh and ry2 >= my:
+        for i, (mx, my, mx2, my2) in enumerate(merged):
+            if rx <= mx2 and rx2 >= mx and ry <= my2 and ry2 >= my:
                 hit = i
                 break
         if hit is None:
             merged.append([rx, ry, rx2, ry2])
         else:
-            mx, my, mw, mh = merged[hit]
-            merged[hit] = [min(mx, rx), min(my, ry), max(mx + mw, rx2), max(my + mh, ry2)]
+            mx, my, mx2, my2 = merged[hit]
+            merged[hit] = [min(mx, rx), min(my, ry), max(mx2, rx2), max(my2, ry2)]
     rects = [(mx, my, mx2 - mx, my2 - my) for mx, my, mx2, my2 in merged]
 
     # Find a clean clone-patch source inside the same static bar for each rect
@@ -999,15 +1000,25 @@ def wrap_title(title, width=28, max_lines=3):
 
 
 def build_blur_bg_filter(out_w=OUT_W, out_h=OUT_H):
-    """ffmpeg filter_complex: blurred bg + centered video in 9:16 frame."""
+    """ffmpeg filter_complex: blurred bg + centered video in 9:16 frame.
+
+    Blur is computed at 1/4 resolution then upscaled — visually same, much faster
+    than blurring a full 1080x1920 frame on a phone.
+    """
+    bw = max(64, int(out_w) // 4)
+    bh = max(64, int(out_h) // 4)
+    if bw % 2:
+        bw += 1
+    if bh % 2:
+        bh += 1
     return (
         "[0:v]split=2[bg][fg];"
-        "[bg]scale={ow}:{oh}:force_original_aspect_ratio=increase,"
-        "crop={ow}:{oh},gblur=sigma=20[bgb];"
-        "[fg]scale={ow}:{oh}:force_original_aspect_ratio=decrease,"
-        "pad={ow}:{oh}:(ow-iw)/2:(oh-ih)/2:black[fgc];"
+        f"[bg]scale={bw}:{bh}:force_original_aspect_ratio=increase,"
+        f"crop={bw}:{bh},gblur=sigma=5,scale={int(out_w)}:{int(out_h)}:flags=bilinear[bgb];"
+        f"[fg]scale={int(out_w)}:{int(out_h)}:force_original_aspect_ratio=decrease,"
+        f"pad={int(out_w)}:{int(out_h)}:(ow-iw)/2:(oh-ih)/2:black[fgc];"
         "[bgb][fgc]overlay=0:0[outv]"
-    ).format(ow=out_w, oh=out_h)
+    )
 
 
 def build_drawtext_filter(textfile_path, fontsize=44):
@@ -1117,7 +1128,16 @@ def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, a
             clean_label = "[dlogoclean]"
         has_cleanup = bool(pre_parts)
 
-        if add_blur:
+        # Already 9:16 (or very close)? Blur background is hidden anyway — skip it.
+        in_w, in_h = get_video_dimensions(input_path)
+        target_ratio = OUT_W / float(OUT_H)
+        aspect_close = (
+            in_w > 0 and in_h > 0
+            and abs((in_w / float(in_h)) - target_ratio) <= 0.04 * target_ratio
+        )
+        use_blur = bool(add_blur) and not aspect_close
+
+        if use_blur:
             base_vf = build_blur_bg_filter(OUT_W, OUT_H)
             if has_cleanup:
                 vf = ";".join(pre_parts) + f";{clean_label}{base_vf[len('[0:v]'):]}"
