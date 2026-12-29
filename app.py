@@ -65,6 +65,7 @@ EDITOR_FILTERS = {
     "vivid": "eq=contrast=1.12:saturation=1.35",
     "cinematic": "colorbalance=rs=0.06:gs=-0.02:bs=0.08,eq=contrast=1.15:saturation=0.9",
     "vintage": "curves=preset=vintage,eq=saturation=0.85",
+    "auto": "eq=contrast=1.08:saturation=1.15:brightness=0.015,unsharp=5:5:0.6",
 }
 EDITOR_TRANSITIONS = {"none": None, "fade": "fade", "slide": "slideleft", "circle": "circleopen"}
 EDITOR_TEXT_STYLES = ("subtle", "glass", "bold", "neon", "highlight")
@@ -77,6 +78,9 @@ MUSIC_ALLOWED_HOSTS = ("audio-ssl.itunes.apple.com", "itunes.apple.com", "mzstat
 MUSIC_CACHE_TTL = 600  # 10 min
 MUSIC_CACHE = {}
 MUSIC_CACHE_LOCK = threading.Lock()
+EDITOR_HISTORY_FILE = os.path.join(BASE_DIR, "editor_history.json")
+EDITOR_HISTORY_LOCK = threading.Lock()
+MAX_EDITOR_HISTORY = 40
 
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE_MB * 1024 * 1024
 
@@ -1237,6 +1241,136 @@ def _has_audio_stream(filepath):
         return False
 
 
+def _editor_asset_display_name(safe):
+    """Readable name from stored '<8hex>_<stem>.<ext>' asset filename."""
+    stem = str(safe or "").rsplit(".", 1)[0]
+    if len(stem) > 9 and stem[8] == "_" and all(c in "0123456789abcdef" for c in stem[:8].lower()):
+        stem = stem[9:]
+    name = stem.replace("_", " ").strip()
+    return (name or stem or str(safe))[:80]
+
+
+def _editor_asset_meta(asset):
+    """Full asset metadata dict (same shape /editor/upload returns) or None."""
+    safe = os.path.basename(str(asset or ""))
+    kind = editor_asset_kind(safe)
+    path = _editor_asset_path(safe)
+    if not path or not kind:
+        return None
+    duration, width, height = 0.0, 0, 0
+    if kind in ("video", "audio"):
+        duration = get_video_duration(path)
+    if kind == "video":
+        width, height = get_video_dimensions(path)
+    return {
+        "asset": safe, "name": _editor_asset_display_name(safe), "kind": kind,
+        "duration": round(duration, 2), "width": width, "height": height,
+        "url": f"/editor/asset/{safe}",
+    }
+
+
+def _load_editor_history_file():
+    if not os.path.isfile(EDITOR_HISTORY_FILE):
+        return []
+    try:
+        with open(EDITOR_HISTORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return [e for e in data if isinstance(e, dict)]
+    except Exception as e:
+        print(f"[editor] Failed to read history: {e}")
+    return []
+
+
+def _save_editor_history_file(entries):
+    try:
+        _atomic_write_json(EDITOR_HISTORY_FILE, entries[:MAX_EDITOR_HISTORY])
+    except Exception as e:
+        print(f"[editor] Failed to save history: {e}")
+
+
+def record_editor_history(job_id, file_name, project, duration):
+    """Save a finished editor export (with project + asset metadata) to history."""
+    assets = {}
+    for c in project.get("clips") or []:
+        meta = _editor_asset_meta(c.get("asset"))
+        if meta:
+            assets[meta["asset"]] = meta
+    if project.get("music"):
+        meta = _editor_asset_meta(project["music"].get("asset"))
+        if meta:
+            assets[meta["asset"]] = meta
+    entry = {
+        "job_id": job_id,
+        "file": file_name,
+        "title": project.get("title") or "CapCut Edit",
+        "duration": round(float(duration or 0), 2),
+        "created_ts": time.time(),
+        "created_at": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+        "project": project,
+        "assets": assets,
+    }
+    with EDITOR_HISTORY_LOCK:
+        entries = [e for e in _load_editor_history_file() if e.get("job_id") != job_id]
+        entries.insert(0, entry)
+        _save_editor_history_file(entries)
+    return entry
+
+
+def get_editor_history():
+    """History list: saved editor exports + backfilled done editor jobs (file must exist)."""
+    entries = _load_editor_history_file()
+    seen = {e.get("job_id") for e in entries}
+    with JOBS_LOCK:
+        jobs_snapshot = [
+            (jid, dict(j)) for jid, j in JOBS.items()
+            if j.get("mode") == "editor" and j.get("status") == "done"
+            and not j.get("history_dismissed")
+        ]
+    for jid, j in jobs_snapshot:
+        if jid in seen:
+            continue
+        out = os.path.basename(str(j.get("output_file") or ""))
+        if not out:
+            continue
+        first_reel = (j.get("reels") or [{}])[0] if isinstance(j.get("reels"), list) else {}
+        entries.append({
+            "job_id": jid,
+            "file": out,
+            "title": j.get("title") or "CapCut Edit",
+            "duration": float(first_reel.get("duration") or 0),
+            "created_ts": j.get("created_ts") or 0,
+            "created_at": j.get("created_at") or "",
+            "project": None,
+            "assets": {},
+        })
+
+    out_items = []
+    for e in sorted(entries, key=lambda x: x.get("created_ts") or 0, reverse=True):
+        fname = str(e.get("file") or "")
+        safe, fpath = _resolve_reel_path(fname)
+        if not fpath:
+            continue
+        item = dict(e)
+        item["file"] = safe
+        item["preview_url"] = f"/preview/{safe}"
+        item["download_url"] = f"/reels/{safe}"
+        try:
+            item["size_mb"] = round(os.path.getsize(fpath) / (1024 * 1024), 2)
+        except OSError:
+            item["size_mb"] = 0
+        dur = float(item.get("duration") or 0)
+        if dur <= 0:
+            meta = REEL_META.get(safe) or {}
+            dur = float(meta.get("duration") or 0)
+            item["duration"] = round(dur, 2)
+        item["has_project"] = bool(item.get("project"))
+        out_items.append(item)
+        if len(out_items) >= 30:
+            break
+    return out_items
+
+
 def normalize_editor_project(project):
     """Validate + normalize CapCut-style editor project JSON.
     Returns (normalized, error_message).
@@ -1336,6 +1470,14 @@ def normalize_editor_project(project):
                 vol = 0.3
             music = {"asset": m_asset, "volume": round(max(0.0, min(1.0, vol)), 2)}
 
+    try:
+        original_volume = float(
+            project.get("original_volume") if project.get("original_volume") is not None else 1.0
+        )
+    except (TypeError, ValueError):
+        original_volume = 1.0
+    original_volume = round(max(0.0, min(2.0, original_volume)), 2)
+
     title = " ".join(str(project.get("title") or "CapCut Edit").split())[:MAX_TITLE_LEN]
     return {
         "clips": clips,
@@ -1346,6 +1488,10 @@ def normalize_editor_project(project):
         "blur_bg": bool(project.get("blur_bg")),
         "music": music,
         "mute_original": bool(project.get("mute_original")),
+        "original_volume": original_volume,
+        "normalize_audio": bool(project.get("normalize_audio")),
+        "video_fade": bool(project.get("video_fade")),
+        "audio_fade": bool(project.get("audio_fade")),
         "title": title or "CapCut Edit",
     }, None
 
@@ -1580,7 +1726,7 @@ def download_music_preview(url, title="", artist=""):
         "duration": round(duration, 2),
         "width": 0,
         "height": 0,
-        "url": url_for("editor_asset", filename=stored),
+        "url": f"/editor/asset/{stored}",
     }
 
 
@@ -1649,10 +1795,16 @@ def run_editor_job(job_id, project):
             in_idx = ci["input_idx"]
             dur = ci["dur"]
             if project.get("blur_bg"):
+                bgw = max(64, int(out_w) // 4)
+                bgh = max(64, int(out_h) // 4)
+                if bgw % 2:
+                    bgw += 1
+                if bgh % 2:
+                    bgh += 1
                 chain = (
                     f"[{in_idx}:v]fps=30,split=2[bg{i}][fg{i}];"
-                    f"[bg{i}]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
-                    f"crop={out_w}:{out_h},gblur=sigma=20[bgb{i}];"
+                    f"[bg{i}]scale={bgw}:{bgh}:force_original_aspect_ratio=increase,"
+                    f"crop={bgw}:{bgh},gblur=sigma=5,scale={out_w}:{out_h}:flags=bilinear[bgb{i}];"
                     f"[fg{i}]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fgc{i}];"
                     f"[bgb{i}][fgc{i}]overlay=(W-w)/2:(H-h)/2,setsar=1{tail},settb=AVTB,"
                     f"fps=30,trim=duration={dur:.3f},setpts=PTS-STARTPTS,format=yuv420p[v{i}]"
@@ -1677,8 +1829,8 @@ def run_editor_job(job_id, project):
                 )
 
         if clip_count == 1:
-            parts.append("[v0]null[vbase]")
-            parts.append("[a0]anull[abase]")
+            parts.append("[v0]null[vbase0]")
+            parts.append("[a0]anull[abase0]")
             total_dur = clip_infos[0]["dur"]
         elif use_trans:
             cur_v = "[v0]"
@@ -1698,16 +1850,37 @@ def run_editor_job(job_id, project):
                 )
                 cur_a = a_out
                 offset += clip_infos[i]["dur"] - trans_d
-            parts.append(f"{cur_v}null[vbase]")
-            parts.append(f"{cur_a}anull[abase]")
+            parts.append(f"{cur_v}null[vbase0]")
+            parts.append(f"{cur_a}anull[abase0]")
             total_dur = sum(ci["dur"] for ci in clip_infos) - trans_d * (clip_count - 1)
         else:
             v_inputs = "".join(f"[v{i}]" for i in range(clip_count))
             a_inputs = "".join(f"[a{i}]" for i in range(clip_count))
-            parts.append(f"{v_inputs}concat=n={clip_count}:v=1:a=0[vbase]")
-            parts.append(f"{a_inputs}concat=n={clip_count}:v=0:a=1[abase]")
+            parts.append(f"{v_inputs}concat=n={clip_count}:v=1:a=0[vbase0]")
+            parts.append(f"{a_inputs}concat=n={clip_count}:v=0:a=1[abase0]")
             total_dur = sum(ci["dur"] for ci in clip_infos)
         total_dur = max(0.3, round(total_dur, 3))
+
+        # Video fade in/out (before text overlays so text stays crisp)
+        if project.get("video_fade"):
+            vf_out = max(0.0, total_dur - 0.5)
+            parts.append(
+                f"[vbase0]fade=t=in:st=0:d=0.4,fade=t=out:st={vf_out:.3f}:d=0.5[vbase]"
+            )
+        else:
+            parts.append("[vbase0]null[vbase]")
+
+        # Original audio loudness: auto level (dynaudnorm) + user volume %
+        orig_vol = float(project.get("original_volume", 1.0))
+        a_chain = []
+        if project.get("normalize_audio"):
+            a_chain.append("dynaudnorm=f=250:g=15")
+        if abs(orig_vol - 1.0) > 0.001:
+            a_chain.append(f"volume={orig_vol:.2f}")
+        if a_chain:
+            parts.append(f"[abase0]{','.join(a_chain)}[abase]")
+        else:
+            parts.append("[abase0]anull[abase]")
 
         if music_idx is not None:
             vol = project["music"]["volume"]
@@ -1717,11 +1890,19 @@ def run_editor_job(job_id, project):
                 "asetpts=PTS-STARTPTS[bgm]"
             )
             parts.append(
-                f"[abase][bgm]amix=inputs=2:duration=first:dropout_transition=0,"
-                f"atrim=duration={total_dur:.3f}[aout]"
+                f"[abase][bgm]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                f"atrim=duration={total_dur:.3f}[amix0]"
             )
         else:
-            parts.append("[abase]anull[aout]")
+            parts.append("[abase]anull[amix0]")
+
+        if project.get("audio_fade"):
+            af_out = max(0.0, total_dur - 0.7)
+            parts.append(
+                f"[amix0]afade=t=in:st=0:d=0.5,afade=t=out:st={af_out:.3f}:d=0.7[aout]"
+            )
+        else:
+            parts.append("[amix0]anull[aout]")
 
         draw_filters = []
         for k, t in enumerate(project["texts"]):
@@ -1757,7 +1938,12 @@ def run_editor_job(job_id, project):
 
         set_reel_meta(out_name, {
             "title": project["title"], "duration": total_dur, "start": 0.0,
+            "mode": "editor", "job_id": job_id,
         })
+        try:
+            record_editor_history(job_id, out_name, project, total_dur)
+        except Exception as hist_err:
+            print(f"[editor] history save failed: {hist_err}")
         reel = {
             "file": out_name, "index": 1, "title": project["title"],
             "start": 0.0, "duration": total_dur,
@@ -1781,6 +1967,180 @@ def run_editor_job(job_id, project):
                     os.remove(tf)
             except Exception:
                 pass
+
+
+def _detect_silence_trim(path, start, duration, noise_db=-35, min_silence=0.4, max_trim=2.5):
+    """Detect leading/trailing silence inside a clip using ffmpeg silencedetect.
+    Returns (new_start, new_duration, trimmed_seconds); falls back to (start, duration, 0).
+    """
+    try:
+        cmd = [
+            "ffmpeg", "-hide_banner", "-v", "info",
+            "-ss", f"{float(start):.3f}", "-t", f"{float(duration):.3f}", "-i", path,
+            "-vn", "-af", f"silencedetect=n={noise_db}dB:d={min_silence}",
+            "-f", "null", "-",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+        text = proc.stderr or ""
+    except Exception:
+        return start, duration, 0.0
+    starts = [float(m) for m in re.findall(r"silence_start:\s*(-?[0-9.]+)", text)]
+    ends = [float(m) for m in re.findall(r"silence_end:\s*([0-9.]+)", text)]
+    lead = 0.0
+    trail = 0.0
+    if starts and starts[0] <= 0.35 and ends:
+        lead = min(max_trim, max(0.0, ends[0] - 0.15))
+    if starts:
+        last_start = starts[-1]
+        trailing_silence = (
+            len(ends) < len(starts)
+            or (ends and ends[-1] >= duration - 0.35)
+            or (last_start >= duration - 0.35)
+        )
+        if trailing_silence:
+            trail = min(max_trim, max(0.0, duration - last_start - 0.15))
+    if lead + trail < 0.4:
+        return start, duration, 0.0
+    new_dur = duration - lead - trail
+    if new_dur < 0.5:
+        return start, duration, 0.0
+    return round(start + lead, 3), round(new_dur, 3), round(lead + trail, 2)
+
+
+def _auto_title_from_project(proj):
+    title = " ".join(str(proj.get("title") or "").split())
+    if title and title != "CapCut Edit":
+        return title
+    clips = proj.get("clips") or []
+    if clips:
+        derived = _editor_asset_display_name(clips[0].get("asset") or "")
+        if derived and derived != clips[0].get("asset"):
+            return derived[:MAX_TITLE_LEN]
+    return "My Reel"
+
+
+def auto_edit_project(project, watermark=None, add_music=True):
+    """Apply 12 automatic advanced edits to a normalized editor project.
+
+    Returns (project, steps, music_meta). Never raises for network/silence issues.
+    """
+    proj = json.loads(json.dumps(project))
+    steps = []
+    clips = proj.get("clips") or []
+    if not clips:
+        return proj, ["❌ Timeline khali hai — pehle clip add karo"], None
+
+    # 1. Vertical 9:16 aspect (Reels/Shorts ready)
+    proj["aspect"] = "9:16"
+    steps.append("📱 9:16 vertical aspect set")
+
+    # 2. Blur background for non-vertical clips
+    proj["blur_bg"] = True
+    steps.append("🌫️ Blur background ON")
+
+    # 3. Auto color grade + sharpness
+    proj["filter"] = "auto"
+    steps.append("🎨 Auto color enhance + sharpness filter")
+
+    # 4. Fade transition between clips
+    if len(clips) > 1:
+        proj["transition"] = "fade"
+        steps.append(f"✨ Fade transitions ON ({len(clips)} clips ke beech)")
+    else:
+        steps.append("✨ Transition skip (single clip — 2+ clips par lagta hai)")
+
+    # 5. Auto silence trim (leading/trailing silence)
+    trimmed_total = 0.0
+    for c in clips:
+        if c.get("kind") != "video":
+            continue
+        path = _editor_asset_path(c.get("asset"))
+        if not path or not _has_audio_stream(path):
+            continue
+        ns, nd, cut = _detect_silence_trim(path, float(c.get("start") or 0), float(c.get("duration") or 0))
+        if cut > 0:
+            c["start"], c["duration"] = ns, nd
+            trimmed_total += cut
+    if trimmed_total > 0:
+        steps.append(f"✂️ Silence auto-trim — shuru/ant ki khamosh awaaz hatai ({trimmed_total:.1f}s)")
+    else:
+        steps.append("✂️ Silence trim skip (khamosh edges nahi mile)")
+
+    total = max(0.3, round(sum(float(c.get("duration") or 0) for c in clips), 3))
+
+    # 6. Auto volume leveling
+    proj["normalize_audio"] = True
+    steps.append("🔊 Auto volume level (normalize) ON")
+
+    # 7. Balanced volumes
+    proj["original_volume"] = 1.0
+    if proj.get("music"):
+        proj["music"]["volume"] = 0.22
+    steps.append("🎚️ Volume balance — original 100%" + (", music 22%" if proj.get("music") else ""))
+
+    # 8. Auto trending music (if none already)
+    music_meta = None
+    if proj.get("music"):
+        steps.append("🎵 Music pehle se hai — volume 22% set")
+    elif add_music:
+        try:
+            results = search_editor_music("trending", 1)
+            if results:
+                r0 = results[0]
+                music_meta = download_music_preview(
+                    r0.get("preview_url"), r0.get("title"), r0.get("artist")
+                )
+                proj["music"] = {"asset": music_meta["asset"], "volume": 0.22}
+                steps.append(f"🎵 Auto trending music add: {(r0.get('title') or 'Trending')[:40]}")
+            else:
+                steps.append("🎵 Auto music skip (trending list nahi mili)")
+        except Exception:
+            steps.append("🎵 Auto music skip (internet/preview nahi mila)")
+    else:
+        steps.append("🎵 Auto music skip (off)")
+
+    # 9. Video + audio fade in/out
+    proj["video_fade"] = True
+    proj["audio_fade"] = True
+    steps.append("🌅 Fade in/out ON (video + audio)")
+
+    # 10. Auto title overlay
+    texts = proj.setdefault("texts", [])
+    title = _auto_title_from_project(proj)
+    if title and title != "CapCut Edit":
+        proj["title"] = title
+    has_title = any((t.get("text") or "").strip().lower() == title.lower() for t in texts)
+    if not has_title and len(texts) < MAX_EDITOR_TEXTS:
+        texts.append({
+            "text": title[:80], "start": 0.0, "end": total, "size": 56,
+            "x": 0.5, "y": 0.10, "color": "#ffffff", "bold": True, "style": "bold",
+        })
+        steps.append(f"🏷️ Auto title overlay: {title[:40]}")
+    else:
+        steps.append("🏷️ Auto title skip (title/text pehle se hai)")
+
+    # 11. Auto watermark / handle (saved watermark from browser)
+    wm = " ".join(str(watermark or "").split())[:40]
+    if wm:
+        has_wm = any((t.get("text") or "").strip().lower() == wm.lower() for t in texts)
+        if not has_wm and len(texts) < MAX_EDITOR_TEXTS:
+            texts.append({
+                "text": wm, "start": 0.0, "end": total, "size": 30,
+                "x": 0.07, "y": 0.06, "color": "#ffffff", "bold": False, "style": "glass",
+            })
+            steps.append(f"💧 Watermark/handle overlay: {wm}")
+        else:
+            steps.append("💧 Watermark skip (pehle se hai)")
+    else:
+        steps.append("💧 Watermark skip (koi handle saved nahi)")
+
+    # 12. Final export + history save (client triggers export)
+    steps.append("⬆️ 1080p auto export + History save")
+
+    norm, err = normalize_editor_project(proj)
+    if err:
+        return proj, steps, music_meta
+    return norm, steps, music_meta
 
 
 # ------------------- Audio analysis for auto highlights -------------------
@@ -2547,6 +2907,87 @@ def editor_export():
     t = threading.Thread(target=run_editor_job, args=(job_id, project), daemon=True)
     t.start()
     return jsonify({"job_id": job_id, "status": "queued"})
+
+
+@app.route("/editor/auto", methods=["POST"])
+def editor_auto():
+    """Apply 12 automatic edits and return the improved project (client then exports)."""
+    payload = request.get_json(silent=True) or {}
+    project, err = normalize_editor_project(payload)
+    if err:
+        return jsonify({"error": err}), 400
+    watermark = " ".join(str(payload.get("watermark") or "").split())[:40]
+    add_music = payload.get("add_music", True)
+    if isinstance(add_music, str):
+        add_music = add_music.strip().lower() not in ("0", "false", "no", "off")
+    proj, steps, music_meta = auto_edit_project(
+        project, watermark=watermark, add_music=bool(add_music)
+    )
+    return jsonify({"project": proj, "steps": steps, "music_meta": music_meta})
+
+
+@app.route("/editor/history")
+def editor_history():
+    return jsonify({"items": get_editor_history()})
+
+
+@app.route("/editor/history/<job_id>")
+def editor_history_item(job_id):
+    for item in get_editor_history():
+        if item.get("job_id") == job_id:
+            return jsonify(item)
+    return jsonify({"error": "History item nahi mila."}), 404
+
+
+@app.route("/editor/history/<job_id>/reuse", methods=["POST"])
+def editor_history_reuse(job_id):
+    """Copy an exported reel into editor_assets and return it as a new timeline asset."""
+    item = next((e for e in get_editor_history() if e.get("job_id") == job_id), None)
+    if not item:
+        return jsonify({"error": "History item nahi mila."}), 404
+    _, fpath = _resolve_reel_path(item.get("file", ""))
+    if not fpath:
+        return jsonify({"error": "Reel file nahi mili (delete ho gayi hogi)."}), 404
+    base = secure_filename(str(item.get("title") or "edit"))[:40] or "edit"
+    ext = item["file"].rsplit(".", 1)[-1].lower() if "." in item["file"] else "mp4"
+    if ext not in ALLOWED_EXTENSIONS:
+        ext = "mp4"
+    stored = f"{uuid.uuid4().hex[:8]}_{base}.{ext}"
+    dest = os.path.join(EDITOR_DIR, stored)
+    try:
+        shutil.copyfile(fpath, dest)
+    except Exception as e:
+        return jsonify({"error": f"File copy fail: {e}"}), 500
+    meta = _editor_asset_meta(stored)
+    if not meta:
+        try:
+            os.remove(dest)
+        except Exception:
+            pass
+        return jsonify({"error": "Reel ko timeline asset banana fail hua."}), 500
+    meta["name"] = item.get("title") or meta["name"]
+    return jsonify(meta)
+
+
+@app.route("/editor/history/<job_id>", methods=["DELETE"])
+def editor_history_remove(job_id):
+    """Remove an entry from the editor history list (keeps the exported video file)."""
+    removed = False
+    with EDITOR_HISTORY_LOCK:
+        entries = _load_editor_history_file()
+        kept = [e for e in entries if e.get("job_id") != job_id]
+        if len(kept) != len(entries):
+            removed = True
+        _save_editor_history_file(kept)
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            JOBS[job_id]["history_dismissed"] = True
+            removed = True
+    if removed:
+        save_jobs()
+    else:
+        return jsonify({"error": "History item nahi mila."}), 404
+    return jsonify({"ok": True})
 
 
 @app.route("/manifest.webmanifest")

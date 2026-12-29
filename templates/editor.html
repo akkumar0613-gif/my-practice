@@ -38,6 +38,7 @@
         <option value="1:1">1:1 Square</option>
         <option value="16:9">16:9 Landscape</option>
       </select>
+      <button type="button" id="autoEditBtn" class="btn btn-auto" title="12 automatic edits + 1080p export">⚡ Auto Edit</button>
       <button type="button" id="exportBtn" class="btn btn-primary editor-export-btn">⬆️ Export 1080p</button>
     </div>
   </div>
@@ -66,6 +67,20 @@
       </div>
 
       <div id="exportResult" class="export-result hidden"></div>
+      <div id="autoSteps" class="auto-steps hidden"></div>
+
+      <section class="editor-history">
+        <div class="history-head">
+          <div class="history-title">🕘 History <span id="historyCount" class="history-count"></span></div>
+          <div class="history-head-actions">
+            <button type="button" id="refreshHistoryBtn" class="btn btn-sm btn-ghost">↻ Refresh</button>
+            <button type="button" id="newProjectBtn" class="btn btn-sm btn-ghost" title="Naya project shuru karo">＋ New</button>
+          </div>
+        </div>
+        <div id="historyList" class="history-list">
+          <div class="empty-note">Abhi koi export nahi — video edit karke export karo, yahan history mein dikhega.</div>
+        </div>
+      </section>
     </section>
 
     <!-- Tools -->
@@ -124,6 +139,7 @@
         <div class="sub-label">Filter / Color grade</div>
         <div class="chip-grid" id="filterChips">
           <button type="button" class="fx-chip active" data-filter="none">Original</button>
+          <button type="button" class="fx-chip" data-filter="auto">✨ Auto</button>
           <button type="button" class="fx-chip" data-filter="warm">🔥 Warm</button>
           <button type="button" class="fx-chip" data-filter="cool">❄️ Cool</button>
           <button type="button" class="fx-chip" data-filter="vivid">🌈 Vivid</button>
@@ -187,6 +203,20 @@
           <input type="range" id="musicVolume" min="0" max="1" step="0.01" value="0.3">
           <button type="button" id="removeMusicBtn" class="btn btn-sm btn-ghost">✕ Music hatao</button>
         </div>
+
+        <div class="volume-block">
+          <label class="sub-label" for="originalVolume">Original audio volume: <span id="originalVolumeVal">100%</span></label>
+          <input type="range" id="originalVolume" min="0" max="2" step="0.05" value="1">
+          <small class="hint">0% = mute · 100% = normal · 200% = boost</small>
+        </div>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="normalizeAudioToggle">
+          <span>
+            <strong>Auto Volume Level (normalize)</strong>
+            <small>Alag-alag clips ki awaaz barabar loudness par laata hai</small>
+          </span>
+        </label>
 
         <label class="toggle-row">
           <input type="checkbox" id="muteOriginalToggle">

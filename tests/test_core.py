@@ -334,6 +334,92 @@ class EditorHelperTests(unittest.TestCase):
         self.assertEqual(app.editor_asset_kind("a.PNG"), "image")
         self.assertEqual(app.editor_asset_kind("a.exe"), "")
 
+    def test_editor_asset_display_name(self):
+        self.assertEqual(app._editor_asset_display_name("abcd1234_my_reel.mp4"), "my reel")
+        self.assertEqual(app._editor_asset_display_name("plain_name.mov"), "plain name")
+
+    def test_editor_auto_filter_and_new_fields(self):
+        self.assertIn("auto", app.EDITOR_FILTERS)
+        self.assertIn("unsharp", app.EDITOR_FILTERS["auto"])
+        # System python can generate a tiny clip for normalize/auto tests
+        import shutil
+        import subprocess
+        import tempfile
+        tmp = tempfile.mkdtemp(prefix="rm_test_auto_")
+        try:
+            asset = "testauto_abcd1234.mp4"
+            dest = os.path.join(app.EDITOR_DIR, asset)
+            fa = ("aevalsrc=0:d=0.8[a0];sine=frequency=440:duration=2[a1];"
+                  "aevalsrc=0:d=0.8[a2];[a0][a1][a2]concat=n=3:v=0:a=1[a]")
+            subprocess.run([
+                "ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                "-i", "testsrc=size=320x568:rate=30:duration=3.6",
+                "-filter_complex", fa, "-map", "0:v", "-map", "[a]",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest", dest,
+            ], check=True, timeout=60)
+            project, err = app.normalize_editor_project({
+                "clips": [{"asset": asset, "start": 0, "duration": 3.6}],
+                "title": "Auto Test", "original_volume": 5, "normalize_audio": True,
+                "video_fade": True, "audio_fade": True,
+            })
+            self.assertIsNone(err)
+            self.assertEqual(project["original_volume"], 2.0)
+            self.assertTrue(project["normalize_audio"])
+            self.assertTrue(project["video_fade"])
+            self.assertTrue(project["audio_fade"])
+            # invalid volume falls back to 1.0
+            bad, err2 = app.normalize_editor_project({
+                "clips": [{"asset": asset}], "original_volume": "abc",
+            })
+            self.assertIsNone(err2)
+            self.assertEqual(bad["original_volume"], 1.0)
+
+            ns, nd, cut = app._detect_silence_trim(dest, 0.0, 3.6)
+            self.assertGreater(cut, 0.5)
+            self.assertGreater(ns, 0.3)
+            self.assertLess(nd, 3.0)
+
+            proj, steps, meta = app.auto_edit_project(
+                project, watermark="Alok_test", add_music=False
+            )
+            self.assertIsNone(meta)
+            self.assertEqual(len(steps), 12)
+            self.assertEqual(proj["aspect"], "9:16")
+            self.assertEqual(proj["filter"], "auto")
+            self.assertTrue(proj["blur_bg"])
+            self.assertTrue(proj["normalize_audio"])
+            self.assertTrue(proj["video_fade"])
+            self.assertTrue(proj["audio_fade"])
+            self.assertEqual(proj["original_volume"], 1.0)
+            self.assertLess(proj["clips"][0]["duration"], 3.0)
+            texts = [t["text"] for t in proj["texts"]]
+            self.assertIn("Auto Test", texts)
+            self.assertIn("Alok_test", texts)
+        finally:
+            try:
+                os.remove(os.path.join(app.EDITOR_DIR, "testauto_abcd1234.mp4"))
+            except OSError:
+                pass
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_editor_history_and_auto_routes(self):
+        client = app.app.test_client()
+        res = client.get("/editor/history")
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertIsInstance(data.get("items"), list)
+        self.assertEqual(client.get("/editor/history/nope123").status_code, 404)
+        self.assertEqual(client.post("/editor/history/nope123/reuse").status_code, 404)
+        self.assertEqual(client.delete("/editor/history/nope123").status_code, 404)
+        res = client.post("/editor/auto", json={"clips": []})
+        self.assertEqual(res.status_code, 400)
+        html = client.get("/editor").get_data(as_text=True)
+        self.assertIn("autoEditBtn", html)
+        self.assertIn("editor-history", html)
+        self.assertIn("originalVolume", html)
+        self.assertIn("normalizeAudioToggle", html)
+
 
 class WatermarkDetectionTests(unittest.TestCase):
     def test_normalize_wm_items(self):

@@ -30,7 +30,7 @@ Local **Flask + FFmpeg** web app jo YouTube podcasts, documentaries ya apni vide
 | ☑️ **Multi-select ZIP** | Gallery mein Select mode → reels choose karo → **ZIP Download**. Har job ke saare shorts ka ZIP bhi available. |
 | 🕒 **Recent Shorts** | Home page par latest shorts preview + download. |
 | 💾 **Persistent state** | Jobs `jobs.json` mein (max 100, 7 din), reels metadata `reels_meta.json` mein. Page refresh par active job auto-resume. |
-| 🎞️ **CapCut-style Editor (PRO)** | `/editor` page — multi-clip timeline (trim, split at playhead, reorder, duplicate, delete), 7 color filters, transitions (fade/slide/circle), text overlays (5 premium styles: subtle/glass/bold/neon/highlight) + **auto captions** (lines ko video par barabar distribute karta hai), **online trending music search** (iTunes India most-played + keyword search, 30s previews free, 1-click Use) + own audio upload + volume + mute original, blur background, aspect ratio 9:16 / 1:1 / 16:9, 1080p MP4 export. |
+| 🎞️ **CapCut-style Editor (PRO)** | `/editor` page — multi-clip timeline (trim, split at playhead, reorder, duplicate, delete), 8 color filters (`auto` enhance + sharpen bhi), transitions (fade/slide/circle), text overlays (5 premium styles) + **auto captions**, **online trending music search** (iTunes India most-played + keyword search, 30s previews free, 1-click Use) + own audio upload, **music volume + original audio volume (0–200%) + Auto Volume Level (normalize)** + mute original, blur background, aspect ratio 9:16 / 1:1 / 16:9, **🕘 History** (exported videos preview/download/reuse-as-clip/Edit again/remove, draft auto-save localStorage), **⚡ Auto Edit** (12 automatic advanced steps — 9:16, blur bg, auto color + sharpen, fade transition, silence trim, volume normalize, volume balance, trending background music, fade in/out, auto title, saved watermark handle, 1080p export + history) aur 1080p MP4 export. |
 | 🧰 **Reel Toolkit** | `/toolkit` page par 21 curated GitHub repos (AI video, animation/3D, FFmpeg, free public APIs) — search + category filter, har card par description, "Reel use" tip aur GitHub link. Data `toolkit_repos.json` mein; JSON API `/api/toolkit`. |
 | 🛡️ **Safety** | Safe filename, path-traversal guards, URL scheme/private-host checks, 500 MB limit, atomic writes, custom 404/413/500 pages, Hindi-friendly error messages. |
 
@@ -154,7 +154,12 @@ Phir browser kholo: **http://127.0.0.1:8000** (Gallery: `/gallery`, Health: `/he
 | GET | `/editor/asset/<filename>` | Editor media asset stream |
 | GET | `/editor/music/search?q=&limit=` | Online music search — empty/`trending` = India most-played, warna keyword (iTunes Search API, free, 10 min cache) → `{query, results:[{title, artist, artwork, preview_url, track_id}]}` |
 | POST | `/editor/music/add` | JSON `{preview_url, title, artist}` → iTunes 30s preview download into `editor_assets/` → audio asset object |
-| POST | `/editor/export` | JSON project (`clips[{asset,start,duration}]`, `texts[]`, `filter`, `transition`, `aspect`, `blur_bg`, `music{asset,volume}`, `mute_original`, `title`) → `{job_id}` (poll `/job/<id>`) |
+| POST | `/editor/export` | JSON project (`clips[{asset,start,duration}]`, `texts[]`, `filter`, `transition`, `aspect`, `blur_bg`, `music{asset,volume}`, `mute_original`, `original_volume` 0–2, `normalize_audio`, `video_fade`, `audio_fade`, `title`) → `{job_id}` (poll `/job/<id>`) |
+| POST | `/editor/auto` | JSON project + optional `watermark`, `add_music` → 12-step auto edit; returns `{project, steps[], music_meta}` (client isko apply karke export karta hai) |
+| GET | `/editor/history` | Recent editor exports (newest first) — preview/download URLs, title, duration, size, `has_project` |
+| GET | `/editor/history/<job_id>` | Full history entry incl. saved `project` + `assets` metadata (for "Edit again") |
+| POST | `/editor/history/<job_id>/reuse` | Exported reel ko `editor_assets/` me copy karke timeline asset return karta hai |
+| DELETE | `/editor/history/<job_id>` | History se entry hatao (video file gallery me rahti hai) |
 
 **Editor text styles:** `subtle, glass, bold, neon, highlight` (FFmpeg drawtext boxes/borders/shadows + matching CSS preview). **Music:** iTunes previews only (`audio-ssl.itunes.apple.com` whitelist, max 15MB, cached 10 min).
 
@@ -162,7 +167,7 @@ Phir browser kholo: **http://127.0.0.1:8000** (Gallery: `/gallery`, Health: `/he
 range `MAX_RANGE_CLIPS=12`, editor `MAX_EDITOR_CLIPS=30` / `MAX_EDITOR_TEXTS=20`, `MAX_TITLE_LEN=80`,
 watermark 40 chars, `MAX_JOBS_KEEP=100`, job age 7 days.
 
-**Editor filters:** `none, warm, cool, vivid, cinematic, bw, vintage`. **Transitions:** `none, fade, slide, circle` (0.35s xfade + acrossfade). **Aspects:** `9:16 (1080×1920)`, `1:1 (1080×1080)`, `16:9 (1920×1080)`.
+**Editor filters:** `none, auto, warm, cool, vivid, cinematic, bw, vintage` (`auto` = eq contrast/saturation + unsharp). **Transitions:** `none, fade, slide, circle` (0.35s xfade + acrossfade). **Aspects:** `9:16 (1080×1920)`, `1:1 (1080×1080)`, `16:9 (1920×1080)`.
 
 ---
 
@@ -173,7 +178,7 @@ watermark 40 chars, `MAX_JOBS_KEEP=100`, job age 7 days.
    - `auto`: `analyze_audio_energy()` FFmpeg se mono 8 kHz PCM pipe karke 0.5s frames ka RMS nikaalta hai → `build_auto_clips()` poori video ko `num_clips` barabar hisson mein baantta hai (no 60/120s cap; 1 short = poori video) aur cut points ±3s ke andar low-energy frames par snap karta hai. Video 8s se chhoti ho ya parts 8s se kam ban rahe ho to count kam ho jata hai.
    - `single`: `start_time` + `duration` → ek clip.
    - `range`: `parse_time_input()` → `build_range_clips()` → equal consecutive clips.
-   - `editor`: `normalize_editor_project()` validates project → `run_editor_job()` builds FFmpeg filter_complex (scale/crop or blur-bg, color filter, trim, concat/xfade, audio concat/acrossfade + anullsrc fallback, amix music, drawtext overlays) → `reels/<job>_edit.mp4`.
+   - `editor`: `normalize_editor_project()` validates project → `run_editor_job()` builds FFmpeg filter_complex (scale/crop or quarter-res blur-bg, color filter, trim, concat/xfade, audio concat/acrossfade + anullsrc fallback, dynaudnorm normalize + volume, amix music (`normalize=0`), audio fade in/out, video fade in/out, drawtext overlays) → `reels/<job>_edit.mp4`, records `editor_history.json` (project + asset metadata). `auto_edit_project()` / `_detect_silence_trim()` 12-step Auto Edit (silence trim via silencedetect, trending music auto-add). History backfills done `editor` jobs from `jobs.json` so purane exports bhi dikhte hain.
 3. **Render (`run_ffmpeg_reel`):** `-ss start -i input -t duration` + filter (`blur` ya `crop` → `scale=1080:1920`) + optional watermark cleanup (letterbox bars mein clone-patch overlay ya `delogo` chain) + optional title drawtext + optional watermark drawtext → temp `.tmp.mp4` → atomic `os.replace`.
 4. **State:** `JOBS` dict + `JOBS_LOCK`; `save_jobs()` atomic JSON write. Restart par queued/processing jobs `error` mark hote hain ("Server restart hone se job ruk gaya").
 5. **Cleanup:** input source `finally` mein delete; yt-dlp ke intermediate files bhi; output `.tmp.mp4` failure par delete.

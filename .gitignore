@@ -10,3 +10,4 @@ reels_meta.json
 .analysis/
 *.tmp
 *.zip
+editor_history.json

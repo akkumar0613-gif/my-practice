@@ -44,9 +44,18 @@
   const musicVolumeVal = $("musicVolumeVal");
   const removeMusicBtn = $("removeMusicBtn");
   const muteOriginalToggle = $("muteOriginalToggle");
+  const originalVolume = $("originalVolume");
+  const originalVolumeVal = $("originalVolumeVal");
+  const normalizeAudioToggle = $("normalizeAudioToggle");
   const aspectSelect = $("aspectSelect");
+  const autoEditBtn = $("autoEditBtn");
   const exportBtn = $("exportBtn");
   const exportResult = $("exportResult");
+  const autoStepsEl = $("autoSteps");
+  const historyList = $("historyList");
+  const historyCount = $("historyCount");
+  const refreshHistoryBtn = $("refreshHistoryBtn");
+  const newProjectBtn = $("newProjectBtn");
   const toastEl = $("toast");
 
   const previewMusic = new Audio();
@@ -84,6 +93,10 @@
     blur_bg: false,
     music: null, // {asset, volume}
     mute_original: false,
+    original_volume: 1,
+    normalize_audio: false,
+    video_fade: false,
+    audio_fade: false,
     selectedClipId: null,
     playhead: 0,
     playing: false,
@@ -179,7 +192,7 @@
     );
     const filterClass = `f-${state.filter}`;
     [previewVideo, previewImage].forEach((el) => {
-      el.classList.remove("f-none", "f-warm", "f-cool", "f-vivid", "f-cinematic", "f-bw", "f-vintage");
+      el.classList.remove("f-none", "f-auto", "f-warm", "f-cool", "f-vivid", "f-cinematic", "f-bw", "f-vintage");
       el.classList.add(filterClass);
       el.classList.toggle("fit-contain", !!state.blur_bg);
     });
@@ -197,6 +210,8 @@
   function syncPreviewMedia(time, opts = {}) {
     const autoplay = !!opts.autoplay;
     const forceSeek = opts.forceSeek !== false;
+    previewVideo.volume = clamp(state.original_volume, 0, 1);
+    previewVideo.muted = !!(state.mute_original || state.original_volume <= 0.001);
     const active = getActiveClip(time);
     if (!active) {
       hideStageMedia();
@@ -440,6 +455,7 @@
   }
 
   function renderAssetList() {
+    scheduleSaveDraft();
     if (!state.assets.length) {
       assetList.innerHTML =
         '<div class="empty-note">Abhi koi media nahi — upar se upload karo, phir clip par ➕ Timeline dabao.</div>';
@@ -542,6 +558,7 @@
     musicInfo.classList.remove("hidden");
     musicControls.classList.remove("hidden");
     pulsePreviewMusic();
+    scheduleSaveDraft();
   }
 
   function clearMusic() {
@@ -551,6 +568,7 @@
     musicInfo.classList.add("hidden");
     musicControls.classList.add("hidden");
     musicInput.value = "";
+    scheduleSaveDraft();
   }
 
   function pulsePreviewMusic() {
@@ -562,6 +580,7 @@
 
   // ---------- Timeline ----------
   function renderTimeline() {
+    scheduleSaveDraft();
     clipsTrack.innerHTML = "";
     if (!state.clips.length) {
       const empty = document.createElement("div");
@@ -776,6 +795,7 @@
   }
 
   function renderTextList() {
+    scheduleSaveDraft();
     if (!state.texts.length) {
       textList.innerHTML =
         '<div class="empty-note">Koi text nahi. "Text add karo" dabao — playhead wale time par text aayega.</div>';
@@ -1096,6 +1116,10 @@
       blur_bg: state.blur_bg,
       music: state.music ? { asset: state.music.asset.asset, volume: state.music.volume } : null,
       mute_original: state.mute_original,
+      original_volume: state.original_volume,
+      normalize_audio: state.normalize_audio,
+      video_fade: state.video_fade,
+      audio_fade: state.audio_fade,
     };
   }
 
@@ -1135,13 +1159,16 @@
       if (!res.ok) throw new Error(job.error || "Job nahi mila");
       if (job.status === "done") {
         exportBtn.disabled = false;
+        if (autoEditBtn) autoEditBtn.disabled = false;
         const reel = (job.reels && job.reels[0]) || {};
         if (reel.preview_url) showExportDone(reel);
         else showExportError("Output file ka data nahi mila");
+        loadHistory();
         return;
       }
       if (job.status === "error") {
         exportBtn.disabled = false;
+        if (autoEditBtn) autoEditBtn.disabled = false;
         showExportError(job.error || job.message || "Render fail ho gaya");
         return;
       }
@@ -1149,6 +1176,7 @@
       state.exportTimer = setTimeout(() => pollExport(jobId), 1000);
     } catch (e) {
       exportBtn.disabled = false;
+      if (autoEditBtn) autoEditBtn.disabled = false;
       showExportError(e.message || "Polling fail");
     }
   }
@@ -1161,6 +1189,7 @@
     if (state.playing) pause();
     clearTimeout(state.exportTimer);
     exportBtn.disabled = true;
+    if (autoEditBtn) autoEditBtn.disabled = true;
     showExportProgress(2, "Export queue mein bhej rahe hain...");
     try {
       const res = await fetch("/editor/export", {
@@ -1173,7 +1202,404 @@
       pollExport(data.job_id);
     } catch (e) {
       exportBtn.disabled = false;
+      if (autoEditBtn) autoEditBtn.disabled = false;
       showExportError(e.message || "Export fail ho gaya");
+    }
+  }
+
+  // ---------- Draft auto-save / restore ----------
+  const DRAFT_KEY = "reelmaker_editor_draft";
+  let draftTimer = null;
+
+  function serializeDraft() {
+    return {
+      v: 1,
+      assets: state.assets,
+      clips: state.clips.map((c) => ({
+        id: c.id, asset: c.asset, kind: c.kind, start: c.start, duration: c.duration,
+      })),
+      texts: state.texts,
+      filter: state.filter,
+      transition: state.transition,
+      aspect: state.aspect,
+      blur_bg: state.blur_bg,
+      music: state.music,
+      mute_original: state.mute_original,
+      original_volume: state.original_volume,
+      normalize_audio: state.normalize_audio,
+      video_fade: state.video_fade,
+      audio_fade: state.audio_fade,
+      title: editTitle ? editTitle.value : "",
+    };
+  }
+
+  function saveDraftNow() {
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(serializeDraft()));
+    } catch (e) {}
+  }
+
+  function scheduleSaveDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveDraftNow, 450);
+  }
+
+  function restoreDraft() {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (!raw) return false;
+      const d = JSON.parse(raw);
+      if (!d || !Array.isArray(d.clips) || !d.clips.length) return false;
+      const assets = Array.isArray(d.assets) ? d.assets.filter((a) => a && a.asset) : [];
+      const assetByFile = new Map(assets.map((a) => [a.asset, a]));
+      const clips = d.clips
+        .filter((c) => c && c.asset && c.asset.asset)
+        .map((c) => ({
+          id: c.id || uid(),
+          asset: c.asset,
+          kind: c.kind || c.asset.kind || "video",
+          start: Math.max(0, Number(c.start) || 0),
+          duration: Math.max(0.3, Number(c.duration) || 3),
+        }));
+      if (!clips.length) return false;
+      state.assets = assets;
+      state.clips = clips;
+      state.texts = Array.isArray(d.texts)
+        ? d.texts.filter((t) => t && t.text).map((t) => ({ ...t, id: t.id || uid() }))
+        : [];
+      state.filter = d.filter || "none";
+      state.transition = d.transition || "none";
+      state.aspect = d.aspect || "9:16";
+      state.blur_bg = !!d.blur_bg;
+      let music = null;
+      if (d.music && d.music.asset) {
+        const file = d.music.asset.asset || d.music.asset;
+        const asset = assetByFile.get(file) || d.music.asset;
+        music = { asset, volume: clamp(Number(d.music.volume ?? 0.3), 0, 1) };
+      }
+      state.music = music;
+      state.mute_original = !!d.mute_original;
+      const ov = Number(d.original_volume);
+      state.original_volume = clamp(Number.isFinite(ov) ? ov : 1, 0, 2);
+      state.normalize_audio = !!d.normalize_audio;
+      state.video_fade = !!d.video_fade;
+      state.audio_fade = !!d.audio_fade;
+      state.selectedClipId = clips[0].id;
+      if (editTitle) editTitle.value = d.title || "";
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // ---------- UI sync from state ----------
+  function syncUiFromState() {
+    filterChips.querySelectorAll(".fx-chip").forEach((b) =>
+      b.classList.toggle("active", b.dataset.filter === state.filter)
+    );
+    transitionChips.querySelectorAll(".fx-chip").forEach((b) =>
+      b.classList.toggle("active", b.dataset.transition === state.transition)
+    );
+    aspectSelect.value = state.aspect;
+    blurBgToggle.checked = !!state.blur_bg;
+    muteOriginalToggle.checked = !!state.mute_original;
+    normalizeAudioToggle.checked = !!state.normalize_audio;
+    originalVolume.value = String(state.original_volume);
+    originalVolumeVal.textContent = `${Math.round(state.original_volume * 100)}%`;
+    previewVideo.volume = clamp(state.original_volume, 0, 1);
+    previewVideo.muted = !!(state.mute_original || state.original_volume <= 0.001);
+    if (state.music && state.music.asset) {
+      musicInfo.textContent = `🎵 ${state.music.asset.name || "Music"}`;
+      musicInfo.classList.remove("hidden");
+      musicControls.classList.remove("hidden");
+      const mv = clamp(Number(state.music.volume ?? 0.3), 0, 1);
+      musicVolume.value = String(mv);
+      musicVolumeVal.textContent = `${Math.round(mv * 100)}%`;
+      previewMusic.src = state.music.asset.url;
+      previewMusic.volume = mv;
+      previewMusic.pause();
+    } else {
+      state.music = null;
+      musicInfo.classList.add("hidden");
+      musicControls.classList.add("hidden");
+      previewMusic.pause();
+      previewMusic.removeAttribute("src");
+    }
+    applyStageClasses();
+  }
+
+  function loadProjectIntoState(project, assetsMap) {
+    const metaMap = new Map(Object.entries(assetsMap || {}));
+    const mergedAssets = [];
+    const assetFor = (file, kindHint) => {
+      let meta = metaMap.get(file) || state.assets.find((a) => a.asset === file);
+      if (!meta) {
+        meta = {
+          asset: file,
+          name: file,
+          kind: kindHint || "video",
+          duration: 0,
+          width: 0,
+          height: 0,
+          url: `/editor/asset/${encodeURIComponent(file)}`,
+        };
+      }
+      if (!mergedAssets.some((a) => a.asset === meta.asset)) mergedAssets.push(meta);
+      return meta;
+    };
+    const clips = (project.clips || []).map((c) => {
+      const asset = assetFor(c.asset, c.kind);
+      return {
+        id: uid(),
+        asset,
+        kind: c.kind || asset.kind || "video",
+        start: Math.max(0, Number(c.start) || 0),
+        duration: Math.max(0.3, Number(c.duration) || 3),
+      };
+    });
+    let music = null;
+    if (project.music && project.music.asset) {
+      const mAsset = assetFor(project.music.asset, "audio");
+      music = { asset: mAsset, volume: clamp(Number(project.music.volume ?? 0.3), 0, 1) };
+    }
+    // keep previously uploaded assets in the Media list as well
+    state.assets.forEach((a) => {
+      if (a && a.asset && !mergedAssets.some((m) => m.asset === a.asset)) mergedAssets.push(a);
+    });
+    if (state.playing) pause();
+    state.assets = mergedAssets;
+    state.clips = clips;
+    state.selectedClipId = clips[0] ? clips[0].id : null;
+    state.texts = (project.texts || []).map((t) => ({ ...t, id: uid() }));
+    state.filter = project.filter || "none";
+    state.transition = project.transition || "none";
+    state.aspect = project.aspect || "9:16";
+    state.blur_bg = !!project.blur_bg;
+    state.music = music;
+    state.mute_original = !!project.mute_original;
+    state.original_volume = clamp(Number(project.original_volume ?? 1), 0, 2);
+    state.normalize_audio = !!project.normalize_audio;
+    state.video_fade = !!project.video_fade;
+    state.audio_fade = !!project.audio_fade;
+    editTitle.value = project.title || "CapCut Edit";
+    state.playhead = 0;
+    state.loadedClipId = null;
+    state.playingClipId = null;
+    syncUiFromState();
+    renderAssetList();
+    renderTimeline();
+    renderTextList();
+    updatePlayheadUI();
+    syncPreviewMedia(0, { autoplay: false, forceSeek: true });
+    renderTextOverlay(0, true);
+    saveDraftNow();
+  }
+
+  function resetProject() {
+    if (state.playing) pause();
+    state.assets = [];
+    state.clips = [];
+    state.texts = [];
+    state.filter = "none";
+    state.transition = "none";
+    state.aspect = "9:16";
+    state.blur_bg = false;
+    state.music = null;
+    state.mute_original = false;
+    state.original_volume = 1;
+    state.normalize_audio = false;
+    state.video_fade = false;
+    state.audio_fade = false;
+    state.selectedClipId = null;
+    state.playhead = 0;
+    state.loadedClipId = null;
+    editTitle.value = "";
+    if (autoStepsEl) autoStepsEl.classList.add("hidden");
+    exportResult.classList.add("hidden");
+    try {
+      localStorage.removeItem(DRAFT_KEY);
+    } catch (e) {}
+    syncUiFromState();
+    renderAssetList();
+    renderTimeline();
+    renderTextList();
+    hideStageMedia();
+    updatePlayheadUI();
+    renderTextOverlay(0, true);
+    toast("Naya project ready ✨");
+  }
+
+  // ---------- Auto Edit (12 automatic steps) ----------
+  function renderAutoSteps(steps) {
+    if (!autoStepsEl) return;
+    autoStepsEl.innerHTML = `
+      <div class="auto-steps-head">⚡ Auto Edit — ${steps.length} automatic steps</div>
+      <ol>${steps.map((st) => `<li>${esc(st)}</li>`).join("")}</ol>
+    `;
+    autoStepsEl.classList.remove("hidden");
+  }
+
+  function applyAutoProject(project, musicMeta) {
+    const map = {};
+    state.assets.forEach((a) => {
+      if (a && a.asset) map[a.asset] = a;
+    });
+    if (musicMeta && musicMeta.asset) map[musicMeta.asset] = musicMeta;
+    loadProjectIntoState(project, map);
+  }
+
+  async function runAutoEdit() {
+    if (!state.clips.length) {
+      toast("Pehle timeline me clip add karo.");
+      return;
+    }
+    if (state.playing) pause();
+    clearTimeout(state.exportTimer);
+    autoEditBtn.disabled = true;
+    exportBtn.disabled = true;
+    showExportProgress(8, "⚡ Auto Edit chal raha hai — 12 automatic steps apply ho rahe hain...");
+    try {
+      let handle = "";
+      try {
+        handle = localStorage.getItem("reelmaker_watermark") || "";
+      } catch (e) {}
+      const res = await fetch("/editor/auto", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...buildPayload(), watermark: handle, add_music: !state.music }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Auto Edit fail ho gaya");
+      applyAutoProject(data.project, data.music_meta);
+      renderAutoSteps(data.steps || []);
+      autoEditBtn.disabled = false;
+      await startExport();
+    } catch (e) {
+      autoEditBtn.disabled = false;
+      exportBtn.disabled = false;
+      showExportError(e.message || "Auto Edit fail ho gaya");
+    }
+  }
+
+  // ---------- History ----------
+  let historyItems = [];
+
+  function renderHistory() {
+    if (!historyList) return;
+    if (historyCount) {
+      historyCount.textContent = historyItems.length ? `(${historyItems.length})` : "";
+    }
+    if (!historyItems.length) {
+      historyList.innerHTML =
+        '<div class="empty-note">Abhi koi export nahi — video edit karke export karo, yahan history mein dikhega.</div>';
+      return;
+    }
+    historyList.innerHTML = "";
+    historyItems.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "history-item";
+      const dur = item.duration ? fmtTime(item.duration) : "—";
+      row.innerHTML = `
+        <div class="history-item-title">${esc(item.title || "Edit")}</div>
+        <div class="history-item-meta">${esc(item.created_at || "")} · ${esc(dur)} · ${Number(item.size_mb || 0)} MB</div>
+        <div class="history-actions">
+          <button type="button" class="btn btn-sm btn-ghost" data-act="preview">▶ Preview</button>
+          <a class="btn btn-sm btn-primary" href="${esc(item.download_url)}" download>⬇️ Download</a>
+          ${item.has_project ? '<button type="button" class="btn btn-sm btn-ghost" data-act="reopen">✏️ Edit again</button>' : ""}
+          <button type="button" class="btn btn-sm btn-ghost" data-act="reuse">➕ Timeline</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-act="remove" title="History se hatao">✕</button>
+        </div>
+        <div class="history-preview hidden"></div>
+      `;
+      row.querySelector('[data-act="preview"]').addEventListener("click", () => toggleHistoryPreview(row, item));
+      const reopenBtn = row.querySelector('[data-act="reopen"]');
+      if (reopenBtn) reopenBtn.addEventListener("click", () => reopenProject(item.job_id));
+      row.querySelector('[data-act="reuse"]').addEventListener("click", () => reuseHistory(item.job_id));
+      row.querySelector('[data-act="remove"]').addEventListener("click", () => removeHistory(item.job_id));
+      historyList.appendChild(row);
+    });
+  }
+
+  function toggleHistoryPreview(row, item) {
+    const box = row.querySelector(".history-preview");
+    if (!box) return;
+    if (!box.classList.contains("hidden")) {
+      const v = box.querySelector("video");
+      if (v) v.pause();
+      box.classList.add("hidden");
+      return;
+    }
+    historyList.querySelectorAll(".history-preview").forEach((p) => {
+      const v = p.querySelector("video");
+      if (v) v.pause();
+      p.classList.add("hidden");
+    });
+    if (!box.querySelector("video")) {
+      const v = document.createElement("video");
+      v.src = item.preview_url;
+      v.controls = true;
+      v.playsInline = true;
+      v.preload = "metadata";
+      box.appendChild(v);
+    }
+    box.classList.remove("hidden");
+  }
+
+  async function reopenProject(jobId) {
+    try {
+      const res = await fetch(`/editor/history/${encodeURIComponent(jobId)}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Project load fail");
+      if (!data.project) {
+        toast("Is export ka project save nahi hai — sirf video available hai.");
+        return;
+      }
+      loadProjectIntoState(data.project, data.assets || {});
+      toast("Project editor me load ho gaya ✏️");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e) {
+      toast(e.message || "Project load fail");
+    }
+  }
+
+  async function reuseHistory(jobId) {
+    try {
+      const res = await fetch(`/editor/history/${encodeURIComponent(jobId)}/reuse`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Reuse fail");
+      if (!state.assets.some((a) => a.asset === data.asset)) state.assets.push(data);
+      renderAssetList();
+      addClipFromAsset(data);
+      toast("Export timeline me add ho gaya ✂️");
+    } catch (e) {
+      toast(e.message || "Reuse fail");
+    }
+  }
+
+  async function removeHistory(jobId) {
+    try {
+      const res = await fetch(`/editor/history/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Remove fail");
+      }
+      loadHistory();
+      toast("History se hata diya");
+    } catch (e) {
+      toast(e.message || "Remove fail");
+    }
+  }
+
+  async function loadHistory() {
+    if (!historyList) return;
+    try {
+      const res = await fetch("/editor/history");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "History load fail");
+      historyItems = data.items || [];
+      renderHistory();
+    } catch (e) {
+      historyList.innerHTML = '<div class="empty-note">History load nahi hui — Refresh dabao.</div>';
     }
   }
 
@@ -1212,7 +1638,28 @@
 
   muteOriginalToggle.addEventListener("change", () => {
     state.mute_original = muteOriginalToggle.checked;
+    previewVideo.muted = !!(state.mute_original || state.original_volume <= 0.001);
+    scheduleSaveDraft();
   });
+
+  if (normalizeAudioToggle) {
+    normalizeAudioToggle.addEventListener("change", () => {
+      state.normalize_audio = normalizeAudioToggle.checked;
+      scheduleSaveDraft();
+    });
+  }
+
+  if (originalVolume) {
+    originalVolume.addEventListener("input", () => {
+      let v = parseFloat(originalVolume.value);
+      if (!Number.isFinite(v)) v = 1;
+      state.original_volume = clamp(v, 0, 2);
+      originalVolumeVal.textContent = `${Math.round(state.original_volume * 100)}%`;
+      previewVideo.volume = clamp(state.original_volume, 0, 1);
+      previewVideo.muted = !!(state.mute_original || state.original_volume <= 0.001);
+      scheduleSaveDraft();
+    });
+  }
 
   blurBgToggle.addEventListener("change", () => {
     state.blur_bg = blurBgToggle.checked;
@@ -1233,6 +1680,7 @@
       b.classList.toggle("active", b === btn)
     );
     applyStageClasses();
+    scheduleSaveDraft();
   });
 
   transitionChips.addEventListener("click", (e) => {
@@ -1243,6 +1691,7 @@
       b.classList.toggle("active", b === btn)
     );
     updatePlayheadUI();
+    scheduleSaveDraft();
   });
 
   // Tabs
@@ -1317,18 +1766,44 @@
 
   addTextBtn.addEventListener("click", addTextLayer);
   exportBtn.addEventListener("click", startExport);
+  if (autoEditBtn) autoEditBtn.addEventListener("click", runAutoEdit);
+  if (refreshHistoryBtn) refreshHistoryBtn.addEventListener("click", loadHistory);
+  if (newProjectBtn) {
+    newProjectBtn.addEventListener("click", () => {
+      if (!state.clips.length && !state.assets.length) {
+        resetProject();
+        return;
+      }
+      if (window.confirm("Naya project shuru karein? Current timeline hat jayega (History safe rahegi).")) {
+        resetProject();
+      }
+    });
+  }
+
+  document.addEventListener("input", (e) => {
+    if (e.target && e.target.closest && e.target.closest(".editor-shell")) scheduleSaveDraft();
+  });
+  document.addEventListener("change", (e) => {
+    if (e.target && e.target.closest && e.target.closest(".editor-shell")) scheduleSaveDraft();
+  });
 
   window.addEventListener("resize", () => renderTextOverlay(state.playhead, true));
 
   // ---------- Init ----------
   function init() {
-    applyStageClasses();
+    const restored = restoreDraft();
+    syncUiFromState();
     renderAssetList();
     renderTimeline();
     renderTextList();
     updatePlayheadUI();
     state.lastOverlayKey = "";
     renderTextOverlay(0, true);
+    if (restored) {
+      syncPreviewMedia(0, { autoplay: false, forceSeek: true });
+      toast("Draft restore ho gaya ✏️");
+    }
+    loadHistory();
   }
 
   init();
