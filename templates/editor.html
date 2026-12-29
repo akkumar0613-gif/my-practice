@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#060913">
+<meta name="description" content="ReelMaker Editor — CapCut-style local video editor: timeline, trim, split, filters, text, transitions, music aur 1080p export.">
+<title>Editor — ReelMaker</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/editor.css') }}">
+</head>
+<body class="editor-body">
+
+<nav class="navbar">
+  <a href="/" class="brand">
+    <span class="brand-mark">🎬</span>
+    <span class="brand-text">Reel<span>Maker</span></span>
+  </a>
+  <div class="nav-actions">
+    <a href="/" class="nav-link">＋ Shorts</a>
+    <a href="/gallery" class="nav-link">📁 Gallery</a>
+    <a href="/toolkit" class="nav-link">🧰 Toolkit</a>
+  </div>
+</nav>
+
+<main class="editor-shell">
+
+  <div class="editor-topbar">
+    <div class="editor-heading">
+      <h1>🎞️ Reel <span class="gradient-text">Editor</span> <span class="pro-badge">PRO</span></h1>
+      <p class="editor-sub">Timeline · Trim · Split · Filters · Text · Transitions · Music · 1080p Export</p>
+    </div>
+    <div class="editor-top-actions">
+      <select id="aspectSelect" class="editor-select" aria-label="Aspect ratio">
+        <option value="9:16" selected>9:16 Vertical</option>
+        <option value="1:1">1:1 Square</option>
+        <option value="16:9">16:9 Landscape</option>
+      </select>
+      <button type="button" id="exportBtn" class="btn btn-primary editor-export-btn">⬆️ Export 1080p</button>
+    </div>
+  </div>
+
+  <div class="editor-grid">
+
+    <!-- Preview -->
+    <section class="preview-col">
+      <div class="stage-wrap">
+        <div id="stage" class="editor-stage ratio-9x16">
+          <video id="previewVideo" class="stage-media hidden" playsinline preload="auto"></video>
+          <img id="previewImage" class="stage-media hidden" alt="">
+          <div id="textOverlayLayer" class="text-overlay-layer"></div>
+          <div id="stageEmpty" class="stage-empty">
+            <span class="stage-empty-icon">🎬</span>
+            <span>Media add karke timeline shuru karo</span>
+          </div>
+          <div class="safe-frame"></div>
+        </div>
+      </div>
+
+      <div class="transport">
+        <button type="button" id="playBtn" class="transport-btn" aria-label="Play / Pause">▶</button>
+        <input type="range" id="seekBar" class="seek-bar" min="0" max="100" step="0.01" value="0" aria-label="Seek">
+        <span id="timeLabel" class="time-label">0:00 / 0:00</span>
+      </div>
+
+      <div id="exportResult" class="export-result hidden"></div>
+    </section>
+
+    <!-- Tools -->
+    <section class="tools-col">
+      <div class="tool-tabs" role="tablist">
+        <button type="button" class="tool-tab active" data-tab="media">📁 Media</button>
+        <button type="button" class="tool-tab" data-tab="text">🔤 Text</button>
+        <button type="button" class="tool-tab" data-tab="filters">✨ Effects</button>
+        <button type="button" class="tool-tab" data-tab="audio">🎵 Audio</button>
+      </div>
+
+      <!-- Media tab -->
+      <div id="tab-media" class="tool-panel active">
+        <label class="file-drop editor-upload" for="mediaInput">
+          <input type="file" id="mediaInput" accept="video/*,audio/*,image/*" multiple>
+          <span class="file-drop-icon">📤</span>
+          <span class="file-drop-text">
+            <span>Video / Photo / Audio upload karo</span>
+            <small>MP4, MOV, WEBM, JPG, PNG, MP3, WAV — max {{ max_mb or 500 }} MB</small>
+          </span>
+        </label>
+        <div id="uploadProgress" class="upload-progress hidden"></div>
+        <div id="assetList" class="asset-list">
+          <div class="empty-note">Abhi koi media nahi — upar se upload karo, phir clip par ➕ Timeline dabao.</div>
+        </div>
+      </div>
+
+      <!-- Text tab -->
+      <div id="tab-text" class="tool-panel">
+        <div class="panel-row">
+          <span class="panel-title">Text overlays</span>
+          <button type="button" id="addTextBtn" class="btn btn-sm btn-primary">＋ Text add karo</button>
+        </div>
+        <div id="textList" class="text-list">
+          <div class="empty-note">Koi text nahi. "Text add karo" dabao — playhead wale time par text aayega.</div>
+        </div>
+      </div>
+
+      <!-- Effects tab -->
+      <div id="tab-filters" class="tool-panel">
+        <div class="sub-label">Filter / Color grade</div>
+        <div class="chip-grid" id="filterChips">
+          <button type="button" class="fx-chip active" data-filter="none">Original</button>
+          <button type="button" class="fx-chip" data-filter="warm">🔥 Warm</button>
+          <button type="button" class="fx-chip" data-filter="cool">❄️ Cool</button>
+          <button type="button" class="fx-chip" data-filter="vivid">🌈 Vivid</button>
+          <button type="button" class="fx-chip" data-filter="cinematic">🎬 Cinematic</button>
+          <button type="button" class="fx-chip" data-filter="bw">⚫ B&amp;W</button>
+          <button type="button" class="fx-chip" data-filter="vintage">📼 Vintage</button>
+        </div>
+
+        <div class="sub-label">Transition (clips ke beech)</div>
+        <div class="chip-grid" id="transitionChips">
+          <button type="button" class="fx-chip active" data-transition="none">None</button>
+          <button type="button" class="fx-chip" data-transition="fade">Fade</button>
+          <button type="button" class="fx-chip" data-transition="slide">Slide</button>
+          <button type="button" class="fx-chip" data-transition="circle">Circle</button>
+        </div>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="blurBgToggle">
+          <span>
+            <strong>Blur background</strong>
+            <small>Video frame fit karo, khali jagah blurred background se bharo</small>
+          </span>
+        </label>
+
+        <div class="sub-label" style="margin-top:1rem;">Export title (gallery ke liye)</div>
+        <input type="text" id="editTitle" class="editor-input" maxlength="80" placeholder="Jaise: My CapCut Edit">
+      </div>
+
+      <!-- Audio tab -->
+      <div id="tab-audio" class="tool-panel">
+        <div class="sub-label">Background music</div>
+        <label class="file-drop editor-upload small" for="musicInput">
+          <input type="file" id="musicInput" accept="audio/*">
+          <span class="file-drop-icon">🎵</span>
+          <span class="file-drop-text">
+            <span>Audio file upload karo</span>
+            <small>MP3, WAV, M4A, AAC, OGG, FLAC</small>
+          </span>
+        </label>
+        <div id="musicInfo" class="music-info hidden"></div>
+
+        <div id="musicControls" class="music-controls hidden">
+          <label class="sub-label" for="musicVolume">Music volume: <span id="musicVolumeVal">30%</span></label>
+          <input type="range" id="musicVolume" min="0" max="1" step="0.01" value="0.3">
+          <button type="button" id="removeMusicBtn" class="btn btn-sm btn-ghost">✕ Music hatao</button>
+        </div>
+
+        <label class="toggle-row">
+          <input type="checkbox" id="muteOriginalToggle">
+          <span>
+            <strong>Original audio mute karo</strong>
+            <small>Clips ki apni awaaz band — sirf music sunayi dega</small>
+          </span>
+        </label>
+      </div>
+    </section>
+  </div>
+
+  <!-- Timeline -->
+  <section class="timeline-section">
+    <div class="timeline-head">
+      <div class="tl-title">Timeline <span id="tlDuration" class="tl-duration">0.0s</span></div>
+      <div class="tl-hint">Clip par tap karke select karo · playhead clip ke beech rakho to Split ho sakta hai</div>
+    </div>
+    <div class="timeline-scroll" id="timelineScroll">
+      <div id="timelineTrack" class="timeline-track">
+        <div id="clipsTrack" class="clips-track"></div>
+        <div id="playheadHandle" class="playhead-handle"></div>
+        <div id="playheadLine" class="playhead-line"></div>
+      </div>
+    </div>
+    <div id="clipEditor" class="clip-editor hidden"></div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="footer-links">
+    <a href="/">Home</a><span>•</span>
+    <a href="/editor">Editor</a><span>•</span>
+    <a href="/gallery">Gallery</a><span>•</span>
+    <a href="/toolkit">Toolkit</a><span>•</span>
+    <a href="/health" target="_blank" rel="noopener">Status</a>
+  </div>
+  <p>ReelMaker Editor — Local CapCut-style Editor</p>
+</footer>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<script>window.REELMAKER_MAX_MB = {{ max_mb or 500 }};</script>
+<script src="{{ url_for('static', filename='js/editor.js') }}"></script>
+</body>
+</html>

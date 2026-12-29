@@ -270,6 +270,46 @@ class AutoClipTests(unittest.TestCase):
         self.assertEqual(len(clips), 5)
 
 
+class EditorHelperTests(unittest.TestCase):
+    def test_editor_filter_and_transition_presets(self):
+        self.assertIn("none", app.EDITOR_FILTERS)
+        self.assertIn("warm", app.EDITOR_FILTERS)
+        self.assertIn("cinematic", app.EDITOR_FILTERS)
+        self.assertEqual(app.EDITOR_FILTERS["none"], "")
+        self.assertIn("fade", app.EDITOR_TRANSITIONS)
+        self.assertNotIn("fade", app.EDITOR_ASPECTS)
+        self.assertEqual(app.EDITOR_ASPECTS["9:16"], (1080, 1920))
+
+    def test_editor_text_filter(self):
+        f = app.build_editor_text_filter(
+            "/tmp/x.txt",
+            {"text": "hi", "start": 1, "end": 2, "x": 0.5, "y": 0.8,
+             "size": 48, "color": "#ff0000", "bold": True},
+            1080,
+        )
+        self.assertTrue(f.startswith("drawtext="))
+        self.assertIn("fontsize=48", f)
+        self.assertIn("fontcolor=0xff0000", f)
+        self.assertIn("enable='between(t,1.000,2.000)'", f)
+        self.assertIn("fontfile=", f)
+
+    def test_normalize_editor_project_errors(self):
+        _, err = app.normalize_editor_project(None)
+        self.assertTrue(err)
+        _, err = app.normalize_editor_project({"clips": []})
+        self.assertTrue(err)
+        _, err = app.normalize_editor_project({
+            "clips": [{"asset": "missing_file_xyz.mp4", "duration": 5}]
+        })
+        self.assertTrue(err)
+
+    def test_editor_asset_kind(self):
+        self.assertEqual(app.editor_asset_kind("a.mp4"), "video")
+        self.assertEqual(app.editor_asset_kind("a.mp3"), "audio")
+        self.assertEqual(app.editor_asset_kind("a.PNG"), "image")
+        self.assertEqual(app.editor_asset_kind("a.exe"), "")
+
+
 class LimitConstantsTests(unittest.TestCase):
     def test_limits_present(self):
         self.assertEqual(app.MAX_RANGE_CLIPS, 12)

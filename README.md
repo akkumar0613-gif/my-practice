@@ -27,6 +27,7 @@ Local **Flask + FFmpeg** web app jo YouTube podcasts, documentaries ya apni vide
 | ☑️ **Multi-select ZIP** | Gallery mein Select mode → reels choose karo → **ZIP Download**. Har job ke saare shorts ka ZIP bhi available. |
 | 🕒 **Recent Shorts** | Home page par latest shorts preview + download. |
 | 💾 **Persistent state** | Jobs `jobs.json` mein (max 100, 7 din), reels metadata `reels_meta.json` mein. Page refresh par active job auto-resume. |
+| 🎞️ **CapCut-style Editor (PRO)** | `/editor` page — multi-clip timeline (trim, split at playhead, reorder, duplicate, delete), 7 color filters, transitions (fade/slide/circle), text overlays (position/size/color/timing), background music + volume, original audio mute, blur background, aspect ratio 9:16 / 1:1 / 16:9, 1080p MP4 export. Supports video + photo + audio assets. |
 | 🧰 **Reel Toolkit** | `/toolkit` page par 21 curated GitHub repos (AI video, animation/3D, FFmpeg, free public APIs) — search + category filter, har card par description, "Reel use" tip aur GitHub link. Data `toolkit_repos.json` mein; JSON API `/api/toolkit`. |
 | 🛡️ **Safety** | Safe filename, path-traversal guards, URL scheme/private-host checks, 500 MB limit, atomic writes, custom 404/413/500 pages, Hindi-friendly error messages. |
 
@@ -145,9 +146,16 @@ Phir browser kholo: **http://127.0.0.1:8000** (Gallery: `/gallery`, Health: `/he
 | POST | `/delete/<filename>` | Delete one reel (`X-Requested-With: fetch` → JSON, warna redirect `/gallery`) |
 | POST | `/delete-all` | Delete all reels |
 | GET | `/health` | `{status, uptime_sec, ffmpeg, ffprobe, yt_dlp, font, reels, max_file_mb}` |
+| GET | `/editor` | CapCut-style editor page |
+| POST | `/editor/upload` | FormData `file` (video/audio/image) → `{asset, name, kind, duration, width, height, url}` |
+| GET | `/editor/asset/<filename>` | Editor media asset stream |
+| POST | `/editor/export` | JSON project (`clips[{asset,start,duration}]`, `texts[]`, `filter`, `transition`, `aspect`, `blur_bg`, `music{asset,volume}`, `mute_original`, `title`) → `{job_id}` (poll `/job/<id>`) |
 
 **Limits:** `MAX_FILE_SIZE_MB=500`, `MAX_SINGLE_SEC=120`, auto `MAX_CLIPS=5`, `MAX_CLIP_SEC=120`,
-range `MAX_RANGE_CLIPS=12`, `MAX_TITLE_LEN=80`, watermark 40 chars, `MAX_JOBS_KEEP=100`, job age 7 days.
+range `MAX_RANGE_CLIPS=12`, editor `MAX_EDITOR_CLIPS=30` / `MAX_EDITOR_TEXTS=20`, `MAX_TITLE_LEN=80`,
+watermark 40 chars, `MAX_JOBS_KEEP=100`, job age 7 days.
+
+**Editor filters:** `none, warm, cool, vivid, cinematic, bw, vintage`. **Transitions:** `none, fade, slide, circle` (0.35s xfade + acrossfade). **Aspects:** `9:16 (1080×1920)`, `1:1 (1080×1080)`, `16:9 (1920×1080)`.
 
 ---
 
@@ -158,6 +166,7 @@ range `MAX_RANGE_CLIPS=12`, `MAX_TITLE_LEN=80`, watermark 40 chars, `MAX_JOBS_KE
    - `auto`: `analyze_audio_energy()` FFmpeg se mono 8 kHz PCM pipe karke 0.5s frames ka RMS nikaalta hai → `build_auto_clips()` poori video ko `num_clips` barabar hisson mein baantta hai (no 60/120s cap; 1 short = poori video) aur cut points ±3s ke andar low-energy frames par snap karta hai. Video 8s se chhoti ho ya parts 8s se kam ban rahe ho to count kam ho jata hai.
    - `single`: `start_time` + `duration` → ek clip.
    - `range`: `parse_time_input()` → `build_range_clips()` → equal consecutive clips.
+   - `editor`: `normalize_editor_project()` validates project → `run_editor_job()` builds FFmpeg filter_complex (scale/crop or blur-bg, color filter, trim, concat/xfade, audio concat/acrossfade + anullsrc fallback, amix music, drawtext overlays) → `reels/<job>_edit.mp4`.
 3. **Render (`run_ffmpeg_reel`):** `-ss start -i input -t duration` + filter (`blur` ya `crop` → `scale=1080:1920`) + optional title drawtext + optional watermark drawtext → temp `.tmp.mp4` → atomic `os.replace`.
 4. **State:** `JOBS` dict + `JOBS_LOCK`; `save_jobs()` atomic JSON write. Restart par queued/processing jobs `error` mark hote hain ("Server restart hone se job ruk gaya").
 5. **Cleanup:** input source `finally` mein delete; yt-dlp ke intermediate files bhi; output `.tmp.mp4` failure par delete.

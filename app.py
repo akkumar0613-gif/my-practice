@@ -30,6 +30,7 @@ app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(24)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
 REEL_FOLDER = os.path.join(BASE_DIR, "reels")
+EDITOR_DIR = os.path.join(BASE_DIR, "editor_assets")
 FONTS_DIR = os.path.join(BASE_DIR, "static", "fonts")
 JOBS_FILE = os.path.join(BASE_DIR, "jobs.json")
 META_FILE = os.path.join(BASE_DIR, "reels_meta.json")
@@ -52,10 +53,30 @@ OUT_W, OUT_H = 1080, 1920  # 9:16 vertical
 MIN_VALID_BYTES = 1024
 STARTED_AT = time.time()
 
+# CapCut-style editor constants
+EDITOR_AUDIO_EXT = {"mp3", "wav", "m4a", "aac", "ogg", "flac"}
+EDITOR_IMAGE_EXT = {"jpg", "jpeg", "png", "webp", "bmp"}
+EDITOR_ASPECTS = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080)}
+EDITOR_FILTERS = {
+    "none": "",
+    "warm": "colorbalance=rs=0.10:gs=0.03:bs=-0.10,eq=contrast=1.05:saturation=1.12",
+    "cool": "colorbalance=rs=-0.06:gs=0.02:bs=0.12,eq=contrast=1.05:saturation=1.05",
+    "bw": "hue=s=0,eq=contrast=1.12",
+    "vivid": "eq=contrast=1.12:saturation=1.35",
+    "cinematic": "colorbalance=rs=0.06:gs=-0.02:bs=0.08,eq=contrast=1.15:saturation=0.9",
+    "vintage": "curves=preset=vintage,eq=saturation=0.85",
+}
+EDITOR_TRANSITIONS = {"none": None, "fade": "fade", "slide": "slideleft", "circle": "circleopen"}
+EDITOR_TRANSITION_SEC = 0.35
+MAX_EDITOR_CLIPS = 30
+MAX_EDITOR_TEXTS = 20
+MAX_EDITOR_CLIP_SEC = 1800.0
+
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE_MB * 1024 * 1024
 
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(REEL_FOLDER, exist_ok=True)
+os.makedirs(EDITOR_DIR, exist_ok=True)
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
@@ -672,6 +693,371 @@ def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, a
                     os.remove(tmp_file)
                 except Exception:
                     pass
+
+
+# ------------------- CapCut-style Editor -------------------
+
+def editor_asset_kind(filename):
+    """Return 'video' | 'audio' | 'image' | '' based on extension."""
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
+    if ext in ALLOWED_EXTENSIONS:
+        return "video"
+    if ext in EDITOR_AUDIO_EXT:
+        return "audio"
+    if ext in EDITOR_IMAGE_EXT:
+        return "image"
+    return ""
+
+
+def _editor_asset_path(filename):
+    safe = os.path.basename(filename or "")
+    if not safe or safe != filename or not editor_asset_kind(safe):
+        return None
+    path = os.path.join(EDITOR_DIR, safe)
+    if not os.path.isfile(path) or os.path.getsize(path) < MIN_VALID_BYTES:
+        return None
+    return path
+
+
+def _has_audio_stream(filepath):
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0",
+             "-show_entries", "stream=codec_type", "-of", "csv=p=0", filepath],
+            capture_output=True, text=True, timeout=30,
+        )
+        return "audio" in (result.stdout or "").strip().lower()
+    except Exception:
+        return False
+
+
+def normalize_editor_project(project):
+    """Validate + normalize CapCut-style editor project JSON.
+    Returns (normalized, error_message).
+    """
+    if not isinstance(project, dict):
+        return None, "Project data galat hai."
+
+    raw_clips = project.get("clips") or []
+    if not isinstance(raw_clips, list) or not raw_clips:
+        return None, "Timeline me kam se kam ek clip add karo."
+    if len(raw_clips) > MAX_EDITOR_CLIPS:
+        return None, f"Ek project me max {MAX_EDITOR_CLIPS} clips aa sakte hain."
+
+    clips = []
+    for i, c in enumerate(raw_clips):
+        if not isinstance(c, dict):
+            return None, f"Clip {i + 1} data galat hai."
+        asset = os.path.basename(str(c.get("asset") or ""))
+        path = _editor_asset_path(asset)
+        if not path:
+            return None, f"Clip {i + 1} ka media nahi mila — dobara upload karo."
+        kind = editor_asset_kind(asset)
+        if kind == "audio":
+            return None, f"Clip {i + 1} audio hai — audio ko Music tab me lagao, timeline me nahi."
+        try:
+            start = max(0.0, float(c.get("start") or 0))
+            dur = float(c.get("duration") or 0)
+        except (TypeError, ValueError):
+            return None, f"Clip {i + 1} ki timing galat hai."
+        src_dur = get_video_duration(path) if kind == "video" else 0.0
+        if dur <= 0:
+            dur = 3.0 if kind == "image" else max(0.5, src_dur)
+        dur = max(0.3, min(MAX_EDITOR_CLIP_SEC, dur))
+        if kind == "image":
+            start = 0.0
+        elif src_dur > 0:
+            start = min(start, max(0.0, src_dur - 0.2))
+            dur = min(dur, max(0.3, src_dur - start))
+        clips.append({
+            "asset": asset, "kind": kind,
+            "start": round(start, 3), "duration": round(dur, 3),
+        })
+
+    texts = []
+    raw_texts = project.get("texts") or []
+    if isinstance(raw_texts, list):
+        for t in raw_texts[:MAX_EDITOR_TEXTS]:
+            if not isinstance(t, dict):
+                continue
+            text = str(t.get("text") or "").strip()[:200]
+            if not text:
+                continue
+            try:
+                ts = max(0.0, float(t.get("start") or 0))
+                te = max(ts + 0.2, float(t.get("end") if t.get("end") is not None else ts + 3.0))
+                size = float(t.get("size") or 48)
+                tx = float(t.get("x") if t.get("x") is not None else 0.5)
+                ty = float(t.get("y") if t.get("y") is not None else 0.8)
+            except (TypeError, ValueError):
+                continue
+            color = str(t.get("color") or "#ffffff")
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                color = "#ffffff"
+            texts.append({
+                "text": text,
+                "start": round(ts, 3),
+                "end": round(te, 3),
+                "size": int(max(18, min(160, size))),
+                "x": round(min(1.0, max(0.0, tx)), 3),
+                "y": round(min(1.0, max(0.0, ty)), 3),
+                "color": color,
+                "bold": bool(t.get("bold")),
+            })
+
+    filt = str(project.get("filter") or "none")
+    if filt not in EDITOR_FILTERS:
+        filt = "none"
+    transition = str(project.get("transition") or "none")
+    if transition not in EDITOR_TRANSITIONS:
+        transition = "none"
+    aspect = str(project.get("aspect") or "9:16")
+    if aspect not in EDITOR_ASPECTS:
+        aspect = "9:16"
+
+    music = None
+    raw_music = project.get("music")
+    if isinstance(raw_music, dict) and raw_music.get("asset"):
+        m_asset = os.path.basename(str(raw_music.get("asset") or ""))
+        if _editor_asset_path(m_asset) and editor_asset_kind(m_asset) == "audio":
+            try:
+                vol = float(raw_music.get("volume") if raw_music.get("volume") is not None else 0.3)
+            except (TypeError, ValueError):
+                vol = 0.3
+            music = {"asset": m_asset, "volume": round(max(0.0, min(1.0, vol)), 2)}
+
+    title = " ".join(str(project.get("title") or "CapCut Edit").split())[:MAX_TITLE_LEN]
+    return {
+        "clips": clips,
+        "texts": texts,
+        "filter": filt,
+        "transition": transition,
+        "aspect": aspect,
+        "blur_bg": bool(project.get("blur_bg")),
+        "music": music,
+        "mute_original": bool(project.get("mute_original")),
+        "title": title or "CapCut Edit",
+    }, None
+
+
+def build_editor_text_filter(tf_path, text, out_w):
+    """One FFmpeg drawtext filter string for an editor text layer."""
+    font = pick_font(bold=text.get("bold", False)) or ""
+    fontsize = max(12, int(round(float(text["size"]) * out_w / 1080.0)))
+    color = "#" + str(text["color"]).lstrip("#")
+    color = "0x" + color[1:]
+    parts = [
+        f"textfile='{escape_filter_path(tf_path)}'",
+        "expansion=none",
+        f"fontsize={fontsize}",
+        f"fontcolor={color}",
+        f"x=(w-text_w)*{float(text['x']):.4f}",
+        f"y=(h-text_h)*{float(text['y']):.4f}",
+        "box=1", "boxcolor=black@0.42", "boxborderw=12",
+        f"enable='between(t,{float(text['start']):.3f},{float(text['end']):.3f})'",
+    ]
+    if font:
+        parts.insert(2, f"fontfile='{escape_filter_path(font)}'")
+    return "drawtext=" + ":".join(parts)
+
+
+def run_editor_job(job_id, project):
+    """Render a CapCut-style editor project to a 1080p reel using FFmpeg."""
+    tmp_out = None
+    text_paths = []
+    try:
+        update_job(job_id, status="processing", progress=10,
+                   message="Timeline taiyar ho raha hai...")
+
+        out_w, out_h = EDITOR_ASPECTS[project["aspect"]]
+        clips = project["clips"]
+        clip_count = len(clips)
+
+        # Transition duration (fade/slide/circle) — chhoti clips ke liye clamp.
+        use_trans = project["transition"] != "none" and clip_count > 1
+        trans_d = 0.0
+        if use_trans:
+            min_dur = min(c["duration"] for c in clips)
+            trans_d = round(min(EDITOR_TRANSITION_SEC, min_dur * 0.4), 3)
+            if trans_d < 0.05:
+                use_trans = False
+                trans_d = 0.0
+
+        cmd = ["ffmpeg", "-y"]
+        clip_infos = []
+        for i, c in enumerate(clips):
+            path = os.path.join(EDITOR_DIR, c["asset"])
+            if c["kind"] == "image":
+                cmd += ["-loop", "1", "-framerate", "30", "-t", f"{c['duration']:.3f}", "-i", path]
+            else:
+                cmd += ["-ss", f"{c['start']:.3f}", "-t", f"{c['duration']:.3f}", "-i", path]
+            need_silence = (
+                project["mute_original"]
+                or c["kind"] != "video"
+                or not _has_audio_stream(path)
+            )
+            clip_infos.append({
+                "input_idx": i, "audio_idx": None,
+                "dur": c["duration"], "need_silence": need_silence,
+            })
+
+        next_idx = clip_count
+        for ci in clip_infos:
+            if ci["need_silence"]:
+                ci["audio_idx"] = next_idx
+                cmd += ["-f", "lavfi", "-t", f"{ci['dur']:.3f}",
+                        "-i", "anullsrc=r=48000:cl=stereo"]
+                next_idx += 1
+            else:
+                ci["audio_idx"] = ci["input_idx"]
+
+        music_idx = None
+        if project.get("music"):
+            music_path = os.path.join(EDITOR_DIR, project["music"]["asset"])
+            cmd += ["-stream_loop", "-1", "-i", music_path]
+            music_idx = next_idx
+            next_idx += 1
+
+        update_job(job_id, progress=25, message="Timeline compose ho rahi hai...")
+        parts = []
+        filt = EDITOR_FILTERS.get(project["filter"], "")
+        tail = f",{filt}" if filt else ""
+        for i, ci in enumerate(clip_infos):
+            in_idx = ci["input_idx"]
+            dur = ci["dur"]
+            if project.get("blur_bg"):
+                chain = (
+                    f"[{in_idx}:v]fps=30,split=2[bg{i}][fg{i}];"
+                    f"[bg{i}]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+                    f"crop={out_w}:{out_h},gblur=sigma=20[bgb{i}];"
+                    f"[fg{i}]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fgc{i}];"
+                    f"[bgb{i}][fgc{i}]overlay=(W-w)/2:(H-h)/2,setsar=1{tail},settb=AVTB,"
+                    f"fps=30,trim=duration={dur:.3f},setpts=PTS-STARTPTS,format=yuv420p[v{i}]"
+                )
+            else:
+                chain = (
+                    f"[{in_idx}:v]fps=30,scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+                    f"crop={out_w}:{out_h},setsar=1{tail},settb=AVTB,"
+                    f"trim=duration={dur:.3f},setpts=PTS-STARTPTS,format=yuv420p[v{i}]"
+                )
+            parts.append(chain)
+
+            a_idx = ci["audio_idx"]
+            if ci["need_silence"]:
+                parts.append(
+                    f"[{a_idx}:a]atrim=duration={dur:.3f},asetpts=PTS-STARTPTS[a{i}]"
+                )
+            else:
+                parts.append(
+                    f"[{a_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                    f"atrim=duration={dur:.3f},asetpts=PTS-STARTPTS[a{i}]"
+                )
+
+        if clip_count == 1:
+            parts.append("[v0]null[vbase]")
+            parts.append("[a0]anull[abase]")
+            total_dur = clip_infos[0]["dur"]
+        elif use_trans:
+            cur_v = "[v0]"
+            cur_a = "[a0]"
+            offset = clip_infos[0]["dur"] - trans_d
+            trans_name = EDITOR_TRANSITIONS[project["transition"]]
+            for i in range(1, clip_count):
+                v_out = f"[vx{i}]"
+                parts.append(
+                    f"{cur_v}[v{i}]xfade=transition={trans_name}:"
+                    f"duration={trans_d:.3f}:offset={max(0.0, offset):.3f}{v_out}"
+                )
+                cur_v = v_out
+                a_out = f"[ax{i}]"
+                parts.append(
+                    f"{cur_a}[a{i}]acrossfade=d={trans_d:.3f}:c1=tri:c2=tri{a_out}"
+                )
+                cur_a = a_out
+                offset += clip_infos[i]["dur"] - trans_d
+            parts.append(f"{cur_v}null[vbase]")
+            parts.append(f"{cur_a}anull[abase]")
+            total_dur = sum(ci["dur"] for ci in clip_infos) - trans_d * (clip_count - 1)
+        else:
+            v_inputs = "".join(f"[v{i}]" for i in range(clip_count))
+            a_inputs = "".join(f"[a{i}]" for i in range(clip_count))
+            parts.append(f"{v_inputs}concat=n={clip_count}:v=1:a=0[vbase]")
+            parts.append(f"{a_inputs}concat=n={clip_count}:v=0:a=1[abase]")
+            total_dur = sum(ci["dur"] for ci in clip_infos)
+        total_dur = max(0.3, round(total_dur, 3))
+
+        if music_idx is not None:
+            vol = project["music"]["volume"]
+            parts.append(
+                f"[{music_idx}:a]aresample=48000,aformat=channel_layouts=stereo,"
+                f"volume={vol:.2f},atrim=duration={total_dur:.3f},"
+                "asetpts=PTS-STARTPTS[bgm]"
+            )
+            parts.append(
+                f"[abase][bgm]amix=inputs=2:duration=first:dropout_transition=0,"
+                f"atrim=duration={total_dur:.3f}[aout]"
+            )
+        else:
+            parts.append("[abase]anull[aout]")
+
+        draw_filters = []
+        for k, t in enumerate(project["texts"]):
+            fd, tp = tempfile.mkstemp(prefix=f"rm_edtxt_{k}_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(t["text"])
+            text_paths.append(tp)
+            draw_filters.append(build_editor_text_filter(tp, t, out_w))
+        if draw_filters:
+            parts.append("[vbase]" + ",".join(draw_filters) + "[vout]")
+        else:
+            parts.append("[vbase]null[vout]")
+
+        out_name = f"{job_id}_edit.mp4"
+        output_path = os.path.join(REEL_FOLDER, out_name)
+        tmp_out = f"{output_path}.tmp.mp4"
+        cmd += [
+            "-filter_complex", ";".join(parts),
+            "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", "-t", f"{total_dur:.3f}", tmp_out,
+        ]
+
+        update_job(job_id, progress=35, message="Video render ho rahi hai (FFmpeg)...")
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        if proc.returncode != 0:
+            raise Exception(f"FFmpeg error: {proc.stderr[-400:]}")
+        if not os.path.exists(tmp_out) or os.path.getsize(tmp_out) < MIN_VALID_BYTES:
+            raise Exception("Export file valid nahi bani")
+        os.replace(tmp_out, output_path)
+        tmp_out = None
+
+        set_reel_meta(out_name, {
+            "title": project["title"], "duration": total_dur, "start": 0.0,
+        })
+        reel = {
+            "file": out_name, "index": 1, "title": project["title"],
+            "start": 0.0, "duration": total_dur,
+            "preview_url": f"/preview/{out_name}",
+            "download_url": f"/reels/{out_name}",
+            "url": f"/preview/{out_name}",
+        }
+        update_job(job_id, status="done", progress=100, output_file=out_name,
+                   reels=[reel], message="Edit taiyar hai!")
+    except Exception as e:
+        if tmp_out and os.path.exists(tmp_out):
+            try:
+                os.remove(tmp_out)
+            except Exception:
+                pass
+        update_job(job_id, status="error", error=str(e), message=f"Error: {e}")
+    finally:
+        for tf in text_paths:
+            try:
+                if tf and os.path.exists(tf):
+                    os.remove(tf)
+            except Exception:
+                pass
 
 
 # ------------------- Audio analysis for auto highlights -------------------
@@ -1319,6 +1705,93 @@ def handle_500(e):
 
 
 # ------------------- Routes -------------------
+
+# ------------------- CapCut-style Editor routes -------------------
+
+@app.route("/editor")
+def editor():
+    return render_template("editor.html", max_mb=MAX_FILE_SIZE_MB)
+
+
+@app.route("/editor/upload", methods=["POST"])
+def editor_upload():
+    """Upload media (video / audio / image) for the editor and return metadata."""
+    file = request.files.get("file")
+    if not file or not file.filename:
+        return jsonify({"error": "File select karo."}), 400
+    original = file.filename
+    safe = secure_filename(original)
+    if not safe or "." not in safe:
+        return jsonify({"error": "File ka naam ya format galat hai."}), 400
+    ext = safe.rsplit(".", 1)[-1].lower()
+    kind = editor_asset_kind("x." + ext)
+    if not kind:
+        return jsonify({"error": "Ye format support nahi hai (video, audio ya image daalo)."}), 400
+
+    stem = safe.rsplit(".", 1)[0][:60] or "media"
+    stored = f"{uuid.uuid4().hex[:8]}_{stem}.{ext}"
+    dest = os.path.join(EDITOR_DIR, stored)
+    file.save(dest)
+    try:
+        if os.path.getsize(dest) < MIN_VALID_BYTES:
+            raise Exception("File khali ya bahut chhoti hai.")
+        duration = 0.0
+        if kind in ("video", "audio"):
+            duration = get_video_duration(dest)
+            if duration <= 0:
+                raise Exception("Media ki duration read nahi ho rahi (file valid hai?)")
+        width, height = (0, 0)
+        if kind == "video":
+            width, height = get_video_dimensions(dest)
+    except Exception as e:
+        try:
+            os.remove(dest)
+        except Exception:
+            pass
+        return jsonify({"error": str(e)}), 400
+
+    return jsonify({
+        "asset": stored,
+        "name": original,
+        "kind": kind,
+        "duration": round(duration, 2),
+        "width": width,
+        "height": height,
+        "url": url_for("editor_asset", filename=stored),
+    })
+
+
+@app.route("/editor/asset/<path:filename>")
+def editor_asset(filename):
+    path = _editor_asset_path(filename)
+    if not path:
+        return "Asset nahi mila", 404
+    return send_file(path, conditional=True)
+
+
+@app.route("/editor/export", methods=["POST"])
+def editor_export():
+    project, err = normalize_editor_project(request.get_json(silent=True) or {})
+    if err:
+        return jsonify({"error": err}), 400
+
+    job_id = str(uuid.uuid4())[:8]
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "status": "queued", "progress": 0,
+            "message": "Export queue mein hai...",
+            "input_file": "editor", "output_file": None,
+            "reels": [], "error": None, "mode": "editor",
+            "title": project["title"],
+            "created_ts": time.time(),
+            "created_at": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+            "is_url": False,
+        }
+    save_jobs()
+    t = threading.Thread(target=run_editor_job, args=(job_id, project), daemon=True)
+    t.start()
+    return jsonify({"job_id": job_id, "status": "queued"})
+
 
 @app.route("/health")
 def health():
