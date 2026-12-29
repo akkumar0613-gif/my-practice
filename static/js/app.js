@@ -514,7 +514,6 @@ form.addEventListener("submit", async (e) => {
   const isUrlMode = getRadio("upload_type")?.value === "url";
   const mode = getRadio("mode")?.value || "auto";
   const numClips = getRadio("num_clips")?.value || "3";
-  const clipLen = getRadio("clip_len")?.value || "30";
 
   try {
     const fd = new FormData();
@@ -529,7 +528,6 @@ form.addEventListener("submit", async (e) => {
 
     if (mode === "auto") {
       fd.append("num_clips", numClips);
-      fd.append("clip_len", clipLen);
     } else if (mode === "range") {
       const rawStart = rangeStart ? rangeStart.value.trim() : "";
       const rawEnd = rangeEnd ? rangeEnd.value.trim() : "";

@@ -43,6 +43,7 @@ MAX_SINGLE_SEC = 120  # max reel length in single mode
 MAX_CLIPS = 5
 MIN_CLIP_SEC = 8
 MAX_CLIP_SEC = 120
+AUTO_MIN_CLIP_SEC = 8  # auto mode: har short ka minimum (video itni chhoti ho to kam shorts)
 MAX_RANGE_CLIPS = 12
 MAX_TITLE_LEN = 80
 MAX_JOBS_KEEP = 100
@@ -726,6 +727,64 @@ def _evenly_spaced_clips(total_duration, clip_len, num_clips):
     return [(round(i * step, 2), round(actual_len, 2)) for i in range(count)]
 
 
+def build_auto_clips(total_duration, num_clips, energies=None, frame_sec=0.5):
+    """Split the FULL video into num_clips equal parts (no fixed 60s/120s cap).
+
+    Each short ki length = video length / number of shorts, so poori video cover hoti
+    hai. Audio energy ho to cut points ±3s ke andar sabse quiet frame par snap hote hain.
+    Returns list of (start_seconds, duration_seconds).
+    """
+    try:
+        total = float(total_duration)
+    except (TypeError, ValueError):
+        total = 0.0
+    if total <= 0:
+        return [(0.0, 1.0)]
+    try:
+        wanted = int(num_clips)
+    except (TypeError, ValueError):
+        wanted = 3
+    wanted = max(1, min(MAX_CLIPS, wanted))
+    # Itni chhoti video ko itne hisson mein mat todo ki har part 8s se kam ho jaye.
+    count = max(1, min(wanted, int(total // AUTO_MIN_CLIP_SEC)))
+    if count <= 1:
+        return [(0.0, round(total, 2))]
+
+    bounds = [total * i / count for i in range(count + 1)]
+    energies = energies or []
+    if energies and frame_sec and frame_sec > 0:
+        n = len(energies)
+        seg = total / count
+        snap = min(3.0, seg * 0.2)
+        for i in range(1, count):
+            lo = max(bounds[i - 1] + AUTO_MIN_CLIP_SEC, bounds[i] - snap)
+            hi = min(bounds[i + 1] - AUTO_MIN_CLIP_SEC, bounds[i] + snap)
+            if lo > hi:
+                continue
+            k_lo = max(0, int(lo / frame_sec))
+            k_hi = min(n - 1, int(hi / frame_sec))
+            best_k = None
+            best_e = None
+            for k in range(k_lo, k_hi + 1):
+                if best_e is None or energies[k] < best_e:
+                    best_e = energies[k]
+                    best_k = k
+            if best_k is not None:
+                t = best_k * frame_sec
+                bounds[i] = min(
+                    max(t, bounds[i - 1] + AUTO_MIN_CLIP_SEC),
+                    bounds[i + 1] - AUTO_MIN_CLIP_SEC,
+                )
+
+    clips = []
+    for i in range(count):
+        start = round(bounds[i], 2)
+        end = round(bounds[i + 1], 2)
+        if end > start:
+            clips.append((start, round(end - start, 2)))
+    return clips or [(0.0, round(total, 2))]
+
+
 def find_highlights(energies, frame_sec, total_duration, clip_len, num_clips):
     """
     Pick num_clips non-overlapping windows of ~clip_len seconds with highest
@@ -948,12 +1007,8 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
                 wm_note = " (⚠️ Watermark auto-detect nahi hua — video bina watermark-removal ke ban gaya)"
 
         if mode == "auto":
-            try:
-                clip_len = float(clip_len_str)
-            except (TypeError, ValueError):
-                clip_len = 30.0
-            clip_len = max(MIN_CLIP_SEC, min(MAX_CLIP_SEC, clip_len))
-
+            # Short ki length video ke hisaab se automatic: poori video barabar
+            # hisson mein divide hoti hai (koi fixed 60s/120s cut nahi).
             try:
                 num_clips = int(num_clips_str)
             except (TypeError, ValueError):
@@ -961,9 +1016,9 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
             num_clips = max(1, min(MAX_CLIPS, num_clips))
 
             update_job(job_id, progress=22,
-                       message="Highlights dhoondhe ja rahe hain (audio analysis)...")
+                       message="Video ke hisaab se shorts taiyar ho rahe hain (audio analysis)...")
             energies, frame_sec = analyze_audio_energy(source_path)
-            clips = find_highlights(energies, frame_sec, total_duration, clip_len, num_clips)
+            clips = build_auto_clips(total_duration, num_clips, energies, frame_sec)
         elif mode == "range":
             range_start = parse_time_input(range_start_str)
             range_end = parse_time_input(range_end_str)

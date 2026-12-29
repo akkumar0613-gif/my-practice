@@ -14,7 +14,7 @@ Local **Flask + FFmpeg** web app jo YouTube podcasts, documentaries ya apni vide
 
 | Feature | Details |
 |---|---|
-| ✂️ **Auto Shorts** | Video download karke audio energy (loudness + dynamics − silence) se top highlights dhoondhta hai. 1–5 shorts, har ek 15 / 30 / 45 / 60 sec. Pehle/last intro-outro margin skip hota hai; boundaries pause frames par snap hoti hain. Audio na ho to evenly spaced clips. |
+| ✂️ **Auto Shorts** | Poori video ko barabar hisson mein divide karta hai — koi fixed 60s/120s length cap nahi. 1–5 shorts chuno; har short ki length = video length / shorts count (1 chuno to poori video ek reel). Audio energy se cut points nearby quiet frames par snap hote hain. |
 | 🎬 **Single Reel** | Video ke kisi bhi `start_time` (seconds) se, manual `duration` (5–120 sec; khali = max 120 sec) tak ek reel. |
 | ⏱️ **Time Range** | Start se End ke beech ka content cut karo — jaise Start `29`, End `32` → 29:00–32:00 minute ka range. Length 30/60/90/120 sec chuno; range ko barabar reels mein baant deta hai (max 12 reels). |
 | 🏷️ **Watermark** | Optional handle/text (max 40 chars) har short ke top-left corner par chip ke roop mein. |
@@ -133,7 +133,7 @@ Phir browser kholo: **http://127.0.0.1:8000** (Gallery: `/gallery`, Health: `/he
 | Method | Route | Description |
 |---|---|---|
 | GET | `/` | Home: form + recent shorts + gallery count |
-| POST | `/upload` | FormData/JSON → new job (`job_id`). Fields: `mode` (`auto`/`single`/`range`), `video` file ya `video_url`, `title`, `watermark`, `add_blur`, `num_clips`+`clip_len` (auto), `start_time`+`duration` (single), `range_start`+`range_end`+`clip_len` (range), `remove_wm` (bool — auto watermark detect), optional manual `wm_x`/`wm_y`/`wm_w`/`wm_h` (px), `remove_audio` (bool) |
+| POST | `/upload` | FormData/JSON → new job (`job_id`). Fields: `mode` (`auto`/`single`/`range`), `video` file ya `video_url`, `title`, `watermark`, `add_blur`, `num_clips` (auto — clip length video duration se automatic, `clip_len` ignore), `start_time`+`duration` (single), `range_start`+`range_end`+`clip_len` (range), `remove_wm` (bool — auto watermark detect), optional manual `wm_x`/`wm_y`/`wm_w`/`wm_h` (px), `remove_audio` (bool) |
 | GET | `/job/<job_id>` | JSON job state: `status` (`queued`/`processing`/`done`/`error`), `progress`, `message`, `reels[]` (`file`, `title`, `url`, `download_url`, `start`, `duration`, `index`) |
 | GET | `/job/<job_id>/zip` | Job ke saare reels ka ZIP |
 | POST | `/zip-selected` | JSON `{"files": ["a.mp4", ...]}` → selected reels ka ZIP (invalid names ignore/reject) |
@@ -155,7 +155,7 @@ range `MAX_RANGE_CLIPS=12`, `MAX_TITLE_LEN=80`, watermark 40 chars, `MAX_JOBS_KE
 
 1. **Source:** File upload → `uploads/<job_id>_<safe_name>`; URL → `download_from_url()` via yt-dlp (format `bv*[height<=480][ext=mp4]+ba[ext=m4a]/...`, `merge_output_format=mp4`, `js_runtimes={'node': {}}`, `noplaylist`), fallback direct `.mp4` etc. via urllib.
 2. **Mode logic (`run_job`):**
-   - `auto`: `analyze_audio_energy()` FFmpeg se mono 8 kHz PCM pipe karke 0.5s frames ka RMS nikaalta hai → `find_highlights()` log-energy mean + 0.6·std − 2·silence score se non-overlapping windows chunta hai → pause frames par boundary snap.
+   - `auto`: `analyze_audio_energy()` FFmpeg se mono 8 kHz PCM pipe karke 0.5s frames ka RMS nikaalta hai → `build_auto_clips()` poori video ko `num_clips` barabar hisson mein baantta hai (no 60/120s cap; 1 short = poori video) aur cut points ±3s ke andar low-energy frames par snap karta hai. Video 8s se chhoti ho ya parts 8s se kam ban rahe ho to count kam ho jata hai.
    - `single`: `start_time` + `duration` → ek clip.
    - `range`: `parse_time_input()` → `build_range_clips()` → equal consecutive clips.
 3. **Render (`run_ffmpeg_reel`):** `-ss start -i input -t duration` + filter (`blur` ya `crop` → `scale=1080:1920`) + optional title drawtext + optional watermark drawtext → temp `.tmp.mp4` → atomic `os.replace`.

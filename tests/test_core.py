@@ -233,6 +233,43 @@ class HighlightPickerTests(unittest.TestCase):
         self.assertEqual(clips, [(0.0, 5.0)])
 
 
+class AutoClipTests(unittest.TestCase):
+    def test_single_clip_is_full_video_no_cap(self):
+        # 5 min video, 1 short -> poori video ek reel, no 60/120s cut.
+        self.assertEqual(app.build_auto_clips(300, 1), [(0.0, 300.0)])
+        self.assertEqual(app.build_auto_clips(75, 1), [(0.0, 75.0)])
+
+    def test_three_clips_cover_full_video_evenly(self):
+        clips = app.build_auto_clips(300, 3)
+        self.assertEqual(len(clips), 3)
+        self.assertEqual(sum(d for _, d in clips), 300.0)
+        self.assertTrue(all(abs(d - 100.0) < 0.05 for _, d in clips))
+        self.assertEqual(clips[0][0], 0.0)
+        self.assertEqual(clips[-1][0] + clips[-1][1], 300.0)
+
+    def test_each_clip_longer_than_60s_when_video_long(self):
+        clips = app.build_auto_clips(360, 3)
+        self.assertEqual(len(clips), 3)
+        self.assertTrue(all(d > 60 for _, d in clips), clips)
+
+    def test_short_video_reduces_count(self):
+        self.assertEqual(app.build_auto_clips(10, 3), [(0.0, 10.0)])
+        self.assertEqual(len(app.build_auto_clips(20, 3)), 2)
+
+    def test_cuts_snap_to_quiet_frames(self):
+        # 60s video, 2 parts -> target cut 30s. Quiet frame at 28s wins.
+        energies = [0.8] * 56 + [0.0] * 8 + [0.8] * 56  # 0.5s frames
+        clips = app.build_auto_clips(60, 2, energies, 0.5)
+        self.assertEqual(len(clips), 2)
+        self.assertAlmostEqual(clips[0][1], 28.0, delta=0.01)
+        self.assertAlmostEqual(sum(d for _, d in clips), 60.0, delta=0.02)
+
+    def test_invalid_inputs(self):
+        self.assertEqual(app.build_auto_clips(0, 3), [(0.0, 1.0)])
+        clips = app.build_auto_clips(120, 99)
+        self.assertEqual(len(clips), 5)
+
+
 class LimitConstantsTests(unittest.TestCase):
     def test_limits_present(self):
         self.assertEqual(app.MAX_RANGE_CLIPS, 12)

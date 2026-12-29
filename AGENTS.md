@@ -19,7 +19,7 @@ All features implemented, tested, committed & pushed. Latest commit at time of w
 (plus project-docs commit that added this file). Server running via `./run.sh`.
 
 ### Completed Features
-1. **Auto Shorts** — audio energy analysis (`analyze_audio_energy` + `find_highlights`) → top 1–5 highlights, lengths 15/30/45/60s; fallback evenly spaced.
+1. **Auto Shorts** — audio energy analysis (`analyze_audio_energy`) + `build_auto_clips()` — poori video barabar hisson mein (no fixed 60s/120s cap; `num_clips` 1–5, 1 = full video). Fixed length selector UI se hata diya (Dec 29).
 2. **Single Reel** — `start_time` (sec) + `duration` (5–120s, blank = up to 120s); crop or blur.
 3. **Time Range** — `range_start`/`range_end` accept plain minutes (`29`, `32`, `29.5`), `mm:ss` (`29:30`), `hh:mm:ss`, or suffix `29 min`; clip length 30/60/90/120s; `build_range_clips()` splits evenly, max 12 reels; live preview in UI (`#rangePreview`).
 4. **Title overlay** — wrapped 3 lines × 28 chars, bottom-center; Hindi+English via bundled Hind fonts.
@@ -61,9 +61,9 @@ curl -s http://127.0.0.1:8000/health
 - Helpers: `allowed_file`, `safe_upload_filename`, `is_safe_public_url`, `parse_time_input`, `build_range_clips`, `wrap_title`.
 - Text: `pick_font(bold=False)` → local Hind fonts first (Latin+Devanagari), then system fallbacks; `build_drawtext_filter` (title, 44px), `build_watermark_filter` (32px top-left).
 - Render: `run_ffmpeg_reel(input, output, start, duration, title=None, add_blur=True, watermark=None, remove_wm=False, wm_coords=None, remove_audio=False)` → atomic temp output (`<out>.tmp.mp4`), H.264 CRF 24 + AAC 128k + faststart, 1080×1920. `remove_wm`+`wm_coords` adds `delogo` filter; `remove_audio` adds `-an`.
-- Audio: `analyze_audio_energy` (mono 8kHz s16le pipe, 0.5s RMS), `find_highlights`, `_evenly_spaced_clips`.
+- Audio: `analyze_audio_energy` (mono 8kHz s16le pipe, 0.5s RMS), `find_highlights` (legacy/tests), `build_auto_clips` (auto mode — splits whole video into `num_clips` equal parts, snaps cuts to quiet frames), `_evenly_spaced_clips`.
 - Download: `download_from_url` (yt-dlp format `bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b`, `merge_output_format=mp4`, `js_runtimes={'node': {}}`, `noplaylist`, retries 2) → urllib fallback for direct video URLs.
-- Jobs: `JOBS` + `JOBS_LOCK`, `JOBS_FILE=jobs.json`, `META_FILE=reels_meta.json`, `update_job`, `save_jobs`, `run_job`, `start_url_job`. Modes: `auto` (`num_clips` 1–5, `clip_len` 15–60), `single` (`duration`, `start_time` sec), `range` (`range_start`, `range_end`, `clip_len` 8–120 clamped, max 12 cut reels).
+- Jobs: `JOBS` + `JOBS_LOCK`, `JOBS_FILE=jobs.json`, `META_FILE=reels_meta.json`, `update_job`, `save_jobs`, `run_job`, `start_url_job`. Modes: `auto` (`num_clips` 1–5; length auto = video/num_clips, no cap), `single` (`duration`, `start_time` sec), `range` (`range_start`, `range_end`, `clip_len` 8–120 clamped, max 12 cut reels).
 - Output names: auto `{job_id}_short{n}.mp4`, range `{job_id}_cut{n}.mp4`, single `{job_id}_reel.mp4`.
 - ZIP: `_send_zip_of_reels(filenames, download_name)` validates through `_resolve_reel_path`; temp zip cleanup via `after_this_request`.
 - Routes: `/`, `/upload`, `/job/<id>`, `/job/<id>/zip`, `/gallery`, `/toolkit`, `/api/toolkit`, `/preview/<file>`, `/reels/<file>`, `/zip-selected`, `/delete/<file>`, `/delete-all`, `/health`.
