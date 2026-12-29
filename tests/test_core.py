@@ -335,6 +335,76 @@ class EditorHelperTests(unittest.TestCase):
         self.assertEqual(app.editor_asset_kind("a.exe"), "")
 
 
+class WatermarkDetectionTests(unittest.TestCase):
+    def test_normalize_wm_items(self):
+        self.assertEqual(app.normalize_wm_items(None), [])
+        self.assertEqual(
+            app.normalize_wm_items((1, 2, 3, 4)),
+            [{"rect": (1.0, 2.0, 3.0, 4.0), "patch": None}],
+        )
+        items = app.normalize_wm_items([
+            {"rect": (1, 2, 3, 4), "patch": (5, 6)},
+            (7, 8, 9, 10),
+        ])
+        self.assertEqual(items[0], {"rect": (1.0, 2.0, 3.0, 4.0), "patch": (5.0, 6.0)})
+        self.assertIsNone(items[1]["patch"])
+        self.assertEqual(
+            app.wm_rect_list(items),
+            [(1.0, 2.0, 3.0, 4.0), (7.0, 8.0, 9.0, 10.0)],
+        )
+        self.assertEqual(app.normalize_wm_items("bad"), [])
+
+    def test_merge_wm_boxes(self):
+        boxes = [(0, 0, 10, 10), (15, 0, 25, 10), (100, 100, 110, 110)]
+        merged = app._merge_wm_boxes(boxes, gap_x=8, gap_y=8)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0], [0, 0, 25, 10])
+        self.assertEqual(len(app._merge_wm_boxes(boxes, gap_x=2, gap_y=2)), 3)
+
+    def test_detect_letterboxed_watermark_regions(self):
+        import shutil
+        import subprocess
+        import tempfile
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not available")
+        try:
+            import numpy  # noqa: F401
+        except Exception:
+            self.skipTest("numpy not available")
+        tmp = tempfile.mkdtemp(prefix="rm_wmtest_")
+        try:
+            vid = os.path.join(tmp, "lb.mp4")
+            vf = (
+                "[1:v]noise=alls=60:allf=t[noisy];"
+                "[0:v][noisy]overlay=0:96[bg];"
+                "[bg]drawbox=x=30:y=480:w=130:h=30:color=white@0.95:t=fill[wm];"
+                "[wm]drawbox=x=110:y=30:w=100:h=28:color=white@0.95:t=fill[out]"
+            )
+            cmd = [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "lavfi", "-i", "color=c=0x232707:s=320x568:d=2:r=12",
+                "-f", "lavfi", "-i", "color=c=red:s=320x376:d=2:r=12",
+                "-filter_complex", vf, "-map", "[out]",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", vid,
+            ]
+            subprocess.run(cmd, check=True, timeout=60)
+            items = app._detect_watermark_items(vid)
+            self.assertEqual(len(items), 1)
+            x, y, w, h = items[0]["rect"]
+            # Must cover the bottom-left bar box (30,480)-(160,510)
+            self.assertLessEqual(x, 30)
+            self.assertLessEqual(y, 480)
+            self.assertGreaterEqual(x + w, 160)
+            self.assertGreaterEqual(y + h, 510)
+            # Must NOT touch the centered top "title" box
+            self.assertGreater(y, 100)
+            self.assertIsNotNone(items[0]["patch"])
+            self.assertEqual(app.detect_watermark_regions(vid), [items[0]["rect"]])
+        finally:
+            import shutil as _sh
+            _sh.rmtree(tmp, ignore_errors=True)
+
+
 class LimitConstantsTests(unittest.TestCase):
     def test_limits_present(self):
         self.assertEqual(app.MAX_RANGE_CLIPS, 12)

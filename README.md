@@ -18,7 +18,7 @@ Local **Flask + FFmpeg** web app jo YouTube podcasts, documentaries ya apni vide
 | 🎬 **Single Reel** | Video ke kisi bhi `start_time` (seconds) se, manual `duration` (5–120 sec; khali = max 120 sec) tak ek reel. |
 | ⏱️ **Time Range** | Start se End ke beech ka content cut karo — jaise Start `29`, End `32` → 29:00–32:00 minute ka range. Length 30/60/90/120 sec chuno; range ko barabar reels mein baant deta hai (max 12 reels). |
 | 🏷️ **Watermark** | Optional handle/text (max 40 chars) har short ke top-left corner par chip ke roop mein. |
-| 🧼 **Purana Watermark Hatayein (Auto)** | `remove_wm` on karein — system video ke 12 frames analyse karke **static watermark/logo** (Instagram icon, channel name) khud dhoond kar `delogo` se hatata hai. Kuch likhne ki zaroorat nahi. Agar detect na ho toh video normal ban jati hai. Sirf apni/authorized content ke liye. |
+| 🧼 **Purana Watermark Hatayein (Auto)** | `remove_wm` on karein — system 18 frames analyze karke **static top/bottom letterbox bars** aur unke andar wale **transient/persistent watermark groups** (Instagram icon + `@handle`, corners par ghumne wale multiple watermarks) khud dhoondhta hai. Letterboxed reels mein watermark ko clean bar background se clone-patch karke hataya jata hai (beech ka original title safe rehta hai); full-frame videos ke liye classic `delogo` fallback chalta hai. Kuch likhne ki zaroorat nahi. Sirf apni/authorized content ke liye. |
 | 🔇 **Audio Remove Karein** | Video ki awaz / background music hata dein — output silent (sirf pure video). |
 | 📝 **Title overlay** | Optional title (max 80 chars) bottom-center box mein, 3 lines tak automatic wrap (28 chars/line) — **Hindi + English dono**. |
 | 🌫️ **Blur ya Crop** | On: blurred background + centered video. Off: center 9:16 crop. |
@@ -134,7 +134,7 @@ Phir browser kholo: **http://127.0.0.1:8000** (Gallery: `/gallery`, Health: `/he
 | Method | Route | Description |
 |---|---|---|
 | GET | `/` | Home: form + recent shorts + gallery count |
-| POST | `/upload` | FormData/JSON → new job (`job_id`). Fields: `mode` (`auto`/`single`/`range`), `video` file ya `video_url`, `title`, `watermark`, `add_blur`, `num_clips` (auto — clip length video duration se automatic, `clip_len` ignore), `start_time`+`duration` (single), `range_start`+`range_end`+`clip_len` (range), `remove_wm` (bool — auto watermark detect), optional manual `wm_x`/`wm_y`/`wm_w`/`wm_h` (px), `remove_audio` (bool) |
+| POST | `/upload` | FormData/JSON → new job (`job_id`). Fields: `mode` (`auto`/`single`/`range`), `video` file ya `video_url`, `title`, `watermark`, `add_blur`, `num_clips` (auto — clip length video duration se automatic, `clip_len` ignore), `start_time`+`duration` (single), `range_start`+`range_end`+`clip_len` (range), `remove_wm` (bool — auto multi-region watermark detect), optional manual `wm_x`/`wm_y`/`wm_w`/`wm_h` (px), `remove_audio` (bool) |
 | GET | `/job/<job_id>` | JSON job state: `status` (`queued`/`processing`/`done`/`error`), `progress`, `message`, `reels[]` (`file`, `title`, `url`, `download_url`, `start`, `duration`, `index`) |
 | GET | `/job/<job_id>/zip` | Job ke saare reels ka ZIP |
 | POST | `/zip-selected` | JSON `{"files": ["a.mp4", ...]}` → selected reels ka ZIP (invalid names ignore/reject) |
@@ -171,7 +171,7 @@ watermark 40 chars, `MAX_JOBS_KEEP=100`, job age 7 days.
    - `single`: `start_time` + `duration` → ek clip.
    - `range`: `parse_time_input()` → `build_range_clips()` → equal consecutive clips.
    - `editor`: `normalize_editor_project()` validates project → `run_editor_job()` builds FFmpeg filter_complex (scale/crop or blur-bg, color filter, trim, concat/xfade, audio concat/acrossfade + anullsrc fallback, amix music, drawtext overlays) → `reels/<job>_edit.mp4`.
-3. **Render (`run_ffmpeg_reel`):** `-ss start -i input -t duration` + filter (`blur` ya `crop` → `scale=1080:1920`) + optional title drawtext + optional watermark drawtext → temp `.tmp.mp4` → atomic `os.replace`.
+3. **Render (`run_ffmpeg_reel`):** `-ss start -i input -t duration` + filter (`blur` ya `crop` → `scale=1080:1920`) + optional watermark cleanup (letterbox bars mein clone-patch overlay ya `delogo` chain) + optional title drawtext + optional watermark drawtext → temp `.tmp.mp4` → atomic `os.replace`.
 4. **State:** `JOBS` dict + `JOBS_LOCK`; `save_jobs()` atomic JSON write. Restart par queued/processing jobs `error` mark hote hain ("Server restart hone se job ruk gaya").
 5. **Cleanup:** input source `finally` mein delete; yt-dlp ke intermediate files bhi; output `.tmp.mp4` failure par delete.
 

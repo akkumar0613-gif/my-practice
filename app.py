@@ -473,6 +473,371 @@ def detect_watermark_region(video_path, min_score=0.30):
     return (x, y, tw, th)
 
 
+def normalize_wm_items(wm_coords):
+    """Normalize wm_coords: single rect, list of rects, or list of plan dicts."""
+    if not wm_coords:
+        return []
+    if isinstance(wm_coords, dict):
+        wm_coords = [wm_coords]
+    elif (
+        isinstance(wm_coords, (list, tuple))
+        and len(wm_coords) == 4
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in wm_coords)
+    ):
+        wm_coords = [wm_coords]
+    items = []
+    try:
+        for entry in wm_coords:
+            if isinstance(entry, dict):
+                rect = entry.get("rect")
+                patch = entry.get("patch")
+                if (
+                    isinstance(rect, (list, tuple))
+                    and len(rect) == 4
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in rect)
+                ):
+                    p = None
+                    if (
+                        isinstance(patch, (list, tuple))
+                        and len(patch) == 2
+                        and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in patch)
+                    ):
+                        p = tuple(float(v) for v in patch)
+                    items.append({"rect": tuple(float(v) for v in rect), "patch": p})
+            elif (
+                isinstance(entry, (list, tuple))
+                and len(entry) == 4
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in entry)
+            ):
+                items.append({"rect": tuple(float(v) for v in entry), "patch": None})
+    except TypeError:
+        return []
+    return items
+
+
+def wm_rect_list(wm_coords):
+    """Normalize wm_coords → list of 4-float rect tuples."""
+    return [it["rect"] for it in normalize_wm_items(wm_coords)]
+
+
+def _sample_rgb_arrays(video_path, count=18, width=320):
+    """Extract evenly spaced RGB frames as float32 numpy arrays (fast seeks, rawvideo)."""
+    try:
+        import numpy as np
+        from concurrent.futures import ThreadPoolExecutor
+    except Exception:
+        return None
+    duration = get_video_duration(video_path)
+    if duration <= 0:
+        return None
+    lo = duration * 0.04
+    hi = duration * 0.96
+    if hi - lo < 2.0:
+        lo, hi = 0.0, duration
+    times = [lo + (hi - lo) * i / max(1, count - 1) for i in range(count)]
+
+    def grab(t):
+        cmd = [
+            "ffmpeg", "-v", "error",
+            "-ss", f"{t:.3f}", "-i", video_path,
+            "-frames:v", "1",
+            "-vf", f"scale={width}:-2",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=45)
+            if proc.returncode != 0 or not proc.stdout:
+                return None
+            data = proc.stdout
+            frame_px = width * 3
+            if len(data) % frame_px:
+                return None
+            h = len(data) // frame_px
+            if h < 8:
+                return None
+            return np.frombuffer(data, dtype=np.uint8).reshape(h, width, 3).astype(np.float32)
+        except Exception:
+            return None
+
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(grab, times))
+    except Exception:
+        results = [grab(t) for t in times]
+    results = [r for r in results if r is not None]
+    if len(results) < 4:
+        return None
+    h0, w0 = results[0].shape[:2]
+    results = [r for r in results if r.shape[:2] == (h0, w0)]
+    if len(results) < 4:
+        return None
+    return np.stack(results)
+
+
+def _mask_components(mask, dilate=2, min_raw=5):
+    """Connected components on a boolean 2D mask (after dilation).
+    Returns [(x0, y0, x1, y1, raw_pixels)] with inclusive coordinates."""
+    h, w = mask.shape
+    dil = mask.copy()
+    for _ in range(dilate):
+        grown = dil.copy()
+        grown[1:, :] |= dil[:-1, :]
+        grown[:-1, :] |= dil[1:, :]
+        grown[:, 1:] |= dil[:, :-1]
+        grown[:, :-1] |= dil[:, 1:]
+        dil = grown
+    visited = [[False] * w for _ in range(h)]
+    out = []
+    for y in range(h):
+        for x in range(w):
+            if not dil[y, x] or visited[y][x]:
+                continue
+            stack = [(y, x)]
+            visited[y][x] = True
+            minx = maxx = x
+            miny = maxy = y
+            raw = 0
+            x0r = y0r = 10**9
+            x1r = y1r = -1
+            while stack:
+                cy, cx = stack.pop()
+                if mask[cy, cx]:
+                    raw += 1
+                    if cx < x0r:
+                        x0r = cx
+                    if cx > x1r:
+                        x1r = cx
+                    if cy < y0r:
+                        y0r = cy
+                    if cy > y1r:
+                        y1r = cy
+                if cx < minx:
+                    minx = cx
+                if cx > maxx:
+                    maxx = cx
+                if cy < miny:
+                    miny = cy
+                if cy > maxy:
+                    maxy = cy
+                if cy + 1 < h and dil[cy + 1, cx] and not visited[cy + 1][cx]:
+                    visited[cy + 1][cx] = True
+                    stack.append((cy + 1, cx))
+                if cy > 0 and dil[cy - 1, cx] and not visited[cy - 1][cx]:
+                    visited[cy - 1][cx] = True
+                    stack.append((cy - 1, cx))
+                if cx + 1 < w and dil[cy, cx + 1] and not visited[cy][cx + 1]:
+                    visited[cy][cx + 1] = True
+                    stack.append((cy, cx + 1))
+                if cx > 0 and dil[cy, cx - 1] and not visited[cy][cx - 1]:
+                    visited[cy][cx - 1] = True
+                    stack.append((cy, cx - 1))
+            if raw >= min_raw:
+                out.append((x0r, y0r, x1r, y1r, raw))
+    return out
+
+
+def _merge_wm_boxes(boxes, gap_x, gap_y):
+    """Merge bbox tuples (x0, y0, x1, y1) whose expanded rectangles overlap."""
+    boxes = [list(b[:4]) for b in boxes]
+    changed = True
+    while changed and len(boxes) > 1:
+        changed = False
+        merged = []
+        used = [False] * len(boxes)
+        for i in range(len(boxes)):
+            if used[i]:
+                continue
+            x0, y0, x1, y1 = boxes[i]
+            used[i] = True
+            again = True
+            while again:
+                again = False
+                for j in range(len(boxes)):
+                    if used[j]:
+                        continue
+                    a0, b0, a1, b1 = boxes[j]
+                    if (
+                        a0 <= x1 + gap_x and a1 >= x0 - gap_x
+                        and b0 <= y1 + gap_y and b1 >= y0 - gap_y
+                    ):
+                        x0 = min(x0, a0)
+                        y0 = min(y0, b0)
+                        x1 = max(x1, a1)
+                        y1 = max(y1, b1)
+                        used[j] = True
+                        again = True
+                        changed = True
+            merged.append([x0, y0, x1, y1])
+        boxes = merged
+    return boxes
+
+
+def _detect_watermark_items(video_path):
+    """Detect existing watermark/logo areas with clone-patch info.
+
+    Returns list of {"rect": (x, y, w, h), "patch": (sx, sy) | None} in source pixels.
+    Handles letterboxed reels (static top/bottom bars) where overlays sit in the bars,
+    including watermarks that rotate corners and multiple logo/handle groups.
+    Falls back to the classic static-region detector (delogo) for full-frame videos.
+    """
+    try:
+        import numpy as np
+    except Exception:
+        r = detect_watermark_region(video_path)
+        return [{"rect": r, "patch": None}] if r else []
+    arr = _sample_rgb_arrays(video_path, count=18, width=320)
+    if arr is None:
+        r = detect_watermark_region(video_path)
+        return [{"rect": r, "patch": None}] if r else []
+    n, h, w = arr.shape[:3]
+    luma = arr.mean(axis=3)
+    std = luma.std(axis=0)
+    static_frac = (std < 10).mean(axis=1)
+    top_h = 0
+    while top_h < h and static_frac[top_h] >= 0.5:
+        top_h += 1
+    bot_y = h - 1
+    while bot_y >= 0 and static_frac[bot_y] >= 0.5:
+        bot_y -= 1
+    bot_y += 1
+
+    min_bar = max(6, int(h * 0.05))
+    bars = []
+    if top_h >= min_bar:
+        bars.append((0, top_h))
+    if (h - bot_y) >= min_bar:
+        bars.append((bot_y, h))
+    if not bars:
+        r = detect_watermark_region(video_path)
+        return [{"rect": r, "patch": None}] if r else []
+
+    orig_w, orig_h = get_video_dimensions(video_path)
+    if orig_w <= 0 or orig_h <= 0:
+        return []
+    sx = orig_w / float(w)
+    sy = orig_h / float(h)
+    frame_area = float(w * h)
+    regions = []
+    for bi, (bar_y0, bar_y1) in enumerate(bars):
+        bar = arr[:, bar_y0:bar_y1, :, :]
+        bg = np.median(bar.reshape(-1, 3), axis=0)
+        diff = np.abs(bar - bg).sum(axis=3)
+        cnt = (diff > 75).sum(axis=0)
+        # Transient overlays (present in some frames, e.g. watermark rotating corners)
+        trans_mask = (cnt >= 3) & (cnt <= int(n * 0.7))
+        # Always-on overlays — only kept in corner/edge zones so central titles survive
+        static_mask = cnt >= max(3, int(n * 0.8))
+        for mask, corner_only in ((trans_mask, False), (static_mask, True)):
+            blobs = _mask_components(mask, dilate=2, min_raw=40)
+            if not blobs:
+                continue
+            local_boxes = [
+                (bx0, by0, bx1 + 1, by1 + 1) for bx0, by0, bx1, by1, _raw in blobs
+            ]
+            local_boxes = _merge_wm_boxes(local_boxes, gap_x=int(w * 0.045), gap_y=int(h * 0.045))
+            for bx0, by0, bx1, by1 in local_boxes:
+                trim_l = trim_r = False
+                if not corner_only:
+                    # Trim sparse edge-noise columns and columns that belong to an
+                    # always-on title (so original title text is not clipped).
+                    y0t = max(0, by0)
+                    y1t = min(bar_y1 - bar_y0, by1)
+                    if y1t > y0t:
+                        col_t = trans_mask[y0t:y1t, :].sum(axis=0)
+                        col_s = static_mask[y0t:y1t, :].sum(axis=0)
+                        l = bx0
+                        while l < bx1 - 1 and (col_t[l] < 4 or (col_s[l] >= 3 and col_t[l] < 8)):
+                            l += 1
+                        r = bx1 - 1
+                        while r > l and (col_t[r] < 4 or (col_s[r] >= 3 and col_t[r] < 8)):
+                            r -= 1
+                        if l > bx0:
+                            trim_l = True
+                            bx0 = l
+                        if r < bx1 - 1:
+                            trim_r = True
+                            bx1 = r + 1
+                bw = bx1 - bx0
+                bh = by1 - by0
+                area = bw * bh
+                if area < frame_area * 0.0008 or area > frame_area * 0.25:
+                    continue
+                if corner_only:
+                    cx = ((bx0 + bx1) / 2.0) / w
+                    in_corner = cx <= 0.30 or cx >= 0.70
+                    if not in_corner or bw > w * 0.55:
+                        continue
+                regions.append((bx0, by0 + bar_y0, bx1, by1 + bar_y0, bi, trim_l, trim_r))
+    if not regions:
+        r = detect_watermark_region(video_path)
+        return [{"rect": r, "patch": None}] if r else []
+
+    pad_x = max(4, int(orig_w * 0.004))
+    pad_y = max(5, int(orig_h * 0.003))
+    full_rects = []
+    for bx0, by0, bx1, by1, bi, trim_l, trim_r in regions:
+        bar_y0, bar_y1 = bars[bi]
+        bar_f0 = int(round(bar_y0 * sy))
+        bar_f1 = int(round(bar_y1 * sy))
+        # Clamp inside the static bar so we never touch the moving video strip
+        x = max(1, int(bx0 * sx) - (0 if trim_l else pad_x))
+        y = max(bar_f0 + 2, int(by0 * sy) - pad_y)
+        x2 = min(orig_w - 1, int(math.ceil(bx1 * sx)) + (0 if trim_r else pad_x))
+        y2 = min(bar_f1 - 2, int(math.ceil(by1 * sy)) + pad_y)
+        if x2 - x >= 8 and y2 - y >= 8:
+            full_rects.append((x, y, x2 - x, y2 - y))
+    if not full_rects:
+        r = detect_watermark_region(video_path)
+        return [{"rect": r, "patch": None}] if r else []
+
+    merged = []
+    for rx, ry, rw, rh in full_rects:
+        rx2, ry2 = rx + rw, ry + rh
+        hit = None
+        for i, (mx, my, mw, mh) in enumerate(merged):
+            if rx <= mx + mw and rx2 >= mx and ry <= my + mh and ry2 >= my:
+                hit = i
+                break
+        if hit is None:
+            merged.append([rx, ry, rx2, ry2])
+        else:
+            mx, my, mw, mh = merged[hit]
+            merged[hit] = [min(mx, rx), min(my, ry), max(mx + mw, rx2), max(my + mh, ry2)]
+    rects = [(mx, my, mx2 - mx, my2 - my) for mx, my, mx2, my2 in merged]
+
+    # Find a clean clone-patch source inside the same static bar for each rect
+    items = []
+    for rx, ry, rw, rh in rects:
+        patch = None
+        for bar_y0, bar_y1 in bars:
+            bar_f0 = int(round(bar_y0 * sy)) + 4
+            bar_f1 = int(round(bar_y1 * sy)) - 4
+            if not (ry >= bar_f0 - 4 and ry + rh <= bar_f1 + 4):
+                continue
+            limit = bar_f1 - rh
+            cy = bar_f0
+            while cy <= limit:
+                cx0, cx1 = rx - 8, rx + rw + 8
+                cy0, cy1 = cy - 8, cy + rh + 8
+                clash = False
+                for ox, oy, ow, oh in rects:
+                    if cx0 < ox + ow and cx1 > ox and cy0 < oy + oh and cy1 > oy:
+                        clash = True
+                        break
+                if not clash and rx >= 0 and rx + rw <= orig_w and cy >= 0 and cy + rh <= orig_h:
+                    patch = (rx, cy)
+                    break
+                cy += 8
+            break
+        items.append({"rect": (rx, ry, rw, rh), "patch": patch})
+    return items
+
+
+def detect_watermark_regions(video_path):
+    """Return list of detected watermark rectangles (x, y, w, h) in source pixels."""
+    return [it["rect"] for it in _detect_watermark_items(video_path)]
+
+
 def pick_font(bold=False):
     """Pick a font that supports both Latin + Hindi (Devanagari) in one file.
     Bundled Hind fonts cover mixed text like 'पॉडकास्ट Shorts #1' and '@Handle'.
@@ -630,18 +995,63 @@ def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, a
             "-t", f"{max(0.1, float(clip_duration)):.3f}",
         ]
 
-        apply_delogo = False
+        wm_delogo = []
+        wm_patches = []
         if remove_wm and wm_coords:
-            ok, err = validate_wm_coords(wm_coords, input_path)
-            if not ok:
-                raise Exception(f"Watermark removal skip ho gaya: {err}")
-            apply_delogo = True
+            src_w, src_h = get_video_dimensions(input_path)
+            last_err = "coordinates galat hain"
+            for item in normalize_wm_items(wm_coords):
+                rect = item["rect"]
+                ok, err = validate_wm_coords(rect, input_path)
+                if not ok:
+                    last_err = err
+                    continue
+                x, y, w, h = rect
+                patch = item.get("patch")
+                if patch and src_w > 0 and src_h > 0:
+                    px, py = patch
+                    if (
+                        px >= 0 and py >= 0
+                        and px + w <= src_w and py + h <= src_h
+                        and not (px < x + w and px + w > x and py < y + h and py + h > y)
+                    ):
+                        wm_patches.append((x, y, w, h, px, py))
+                        continue
+                    patch = None
+                wm_delogo.append((x, y, w, h))
+            if not wm_delogo and not wm_patches:
+                raise Exception(f"Watermark removal skip ho gaya: {last_err}")
+
+        # Build cleanup filter chain (clone patches from clean bar areas + delogo fallback)
+        pre_parts = []
+        clean_label = "[0:v]"
+        if wm_patches:
+            n_p = len(wm_patches)
+            split_out = "[dc0]" + "".join(f"[ps{i}]" for i in range(n_p))
+            pre_parts.append(f"[0:v]split={n_p + 1}{split_out}")
+            cur = "[dc0]"
+            for i, (x, y, w, h, px, py) in enumerate(wm_patches):
+                pre_parts.append(f"[ps{i}]crop={w}:{h}:{px}:{py}[pc{i}]")
+                nxt = f"[dc{i + 1}]"
+                pre_parts.append(f"{cur}[pc{i}]overlay=x={x}:y={y}{nxt}")
+                cur = nxt
+            clean_label = cur
+        if wm_delogo:
+            delogo_chain = ",".join(
+                f"delogo=x={int(round(x))}:y={int(round(y))}:w={int(round(w))}:h={int(round(h))}"
+                for x, y, w, h in wm_delogo
+            )
+            if pre_parts:
+                pre_parts.append(f"{clean_label}{delogo_chain}[dlogoclean]")
+            else:
+                pre_parts.append(f"[0:v]{delogo_chain}[dlogoclean]")
+            clean_label = "[dlogoclean]"
+        has_cleanup = bool(pre_parts)
 
         if add_blur:
             base_vf = build_blur_bg_filter(OUT_W, OUT_H)
-            if apply_delogo:
-                x, y, w, h = wm_coords
-                vf = f"[0:v]delogo=x={x}:y={y}:w={w}:h={h}[wmclean];[wmclean]{base_vf[len('[0:v]'):]}"
+            if has_cleanup:
+                vf = ";".join(pre_parts) + f";{clean_label}{base_vf[len('[0:v]'):]}"
             else:
                 vf = base_vf
             cur_label = "[outv]"
@@ -653,18 +1063,19 @@ def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, a
                 cur_label = "[withwm]"
             cmd += ["-filter_complex", vf, "-map", cur_label]
         else:
-            vf = (
+            rest = (
                 "crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)/2':y='(ih-oh)/2',"
                 f"scale={OUT_W}:{OUT_H}"
             )
-            if apply_delogo:
-                x, y, w, h = wm_coords
-                vf = f"delogo=x={x}:y={y}:w={w}:h={h}," + vf
             if textfile_path:
-                vf += f",{build_drawtext_filter(textfile_path)}"
+                rest += f",{build_drawtext_filter(textfile_path)}"
             if watermark_path:
-                vf += f",{build_watermark_filter(watermark_path)}"
-            cmd += ["-vf", vf, "-map", "0:v"]
+                rest += f",{build_watermark_filter(watermark_path)}"
+            if has_cleanup:
+                vf = ";".join(pre_parts) + f";{clean_label}{rest}[vout]"
+                cmd += ["-filter_complex", vf, "-map", "[vout]"]
+            else:
+                cmd += ["-vf", rest, "-map", "0:v"]
 
         if remove_audio:
             cmd += ["-an"]
@@ -1609,7 +2020,7 @@ def run_job(job_id, source_path, source_title, mode, title, duration_str,
         if remove_wm and not wm_coords:
             update_job(job_id, progress=18,
                        message="Watermark/logo automatic detect ho raha hai (frame analysis)...")
-            detected = detect_watermark_region(source_path)
+            detected = _detect_watermark_items(source_path)
             if detected:
                 wm_coords = detected
             else:
