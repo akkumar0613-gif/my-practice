@@ -135,11 +135,11 @@
             <input type="number" name="start_time" id="startTime" placeholder="0" min="0" step="1" value="0">
           </div>
           <div>
-            <label class="sub-label" for="duration">Duration (max 120s)</label>
-            <input type="number" name="duration" id="duration" placeholder="60" min="5" max="120">
+            <label class="sub-label" for="duration">Duration (khali = poora video)</label>
+            <input type="number" name="duration" id="duration" placeholder="khali = poora" min="5" max="180">
           </div>
         </div>
-        <small class="hint">Duration khali chhodne par max 120 sec tak cut hoga.</small>
+        <small class="hint">Duration khali chhodne par pura video (max 180 sec) ek hi reel ban jayegi.</small>
       </div>
 
       <!-- Time range settings -->
@@ -161,7 +161,7 @@
           <label class="pill"><input type="radio" name="range_clip_len" value="30"><span>30 sec</span></label>
           <label class="pill active"><input type="radio" name="range_clip_len" value="60" checked><span>60 sec</span></label>
           <label class="pill"><input type="radio" name="range_clip_len" value="90"><span>90 sec</span></label>
-          <label class="pill"><input type="radio" name="range_clip_len" value="120"><span>120 sec</span></label>
+          <label class="pill"><input type="radio" name="range_clip_len" value="180"><span>180 sec</span></label>
         </div>
 
         <div class="range-preview" id="rangePreview"></div>
@@ -265,7 +265,7 @@
     <h2>💡 Kaise Kaam Karta Hai</h2>
     <ul>
       <li><strong>Auto Shorts:</strong> Audio ki loudness aur energy dynamics analyze karke best moments dhoondhe jaate hain. (No-audio video par evenly spaced cuts milte hain.)</li>
-      <li><strong>Single Reel:</strong> Start time aur duration aap khud choose karo (up to 120 sec).</li>
+      <li><strong>Single Reel:</strong> Start time aur duration aap khud choose karo (up to 180 sec; khali = pura video).</li>
       <li><strong>Time Range:</strong> Jaise Start <code>29</code> aur End <code>32</code> → 29:00 se 32:00 minute ke beech ka content reels mein cut hoga. (Plain number = minute, ya <code>29:30</code> format.)</li>
       <li>Title, <strong>Watermark</strong> aur <strong>Blur/Crop</strong> dono modes mein Hindi + English font ke saath kaam karte hain.</li>
       <li>Page refresh karne par bhi active job ka progress auto-resume hota hai.</li>

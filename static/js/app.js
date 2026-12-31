@@ -575,8 +575,8 @@ form.addEventListener("submit", async (e) => {
     } else {
       const dur = document.getElementById("duration").value.trim();
       const start = document.getElementById("startTime")?.value.trim() || "0";
-      if (dur && (Number(dur) < 5 || Number(dur) > 120)) {
-        throw new Error("Duration 5 se 120 second ke beech honi chahiye.");
+      if (dur && (Number(dur) < 5 || Number(dur) > 180)) {
+        throw new Error("Duration 5 se 180 second ke beech honi chahiye.");
       }
       if (Number(start) < 0) {
         throw new Error("Start time 0 ya usse zyada hona chahiye.");

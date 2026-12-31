@@ -40,10 +40,10 @@ ALLOWED_EXTENSIONS = {
     "mp4", "mov", "avi", "mkv", "webm", "m4v", "flv", "wmv"
 }
 MAX_FILE_SIZE_MB = 500
-MAX_SINGLE_SEC = 120  # max reel length in single mode
+MAX_SINGLE_SEC = 180  # max reel length in single mode (Instagram reels ke liye 90s, YouTube 3min)
 MAX_CLIPS = 5
 MIN_CLIP_SEC = 8
-MAX_CLIP_SEC = 120
+MAX_CLIP_SEC = 180
 AUTO_MIN_CLIP_SEC = 8  # auto mode: har short ka minimum (video itni chhoti ho to kam shorts)
 MAX_RANGE_CLIPS = 12
 MAX_TITLE_LEN = 80
@@ -879,6 +879,22 @@ def _detect_watermark_items(video_path, deep_clean=True):
             merged[hit] = [min(mx, rx), min(my, ry), max(mx2, rx2), max(my2, ry2)]
     rects = [(mx, my, mx2 - mx, my2 - my) for mx, my, mx2, my2 in merged]
 
+    # Extend corner handle rects upward to catch social icons that sit just above the handle
+    final_rects = []
+    for rx, ry, rw, rh in rects:
+        cx_frac = (rx + rw / 2.0) / orig_w if orig_w > 0 else 0.5
+        cy_frac = (ry + rh / 2.0) / orig_h if orig_h > 0 else 0.5
+        in_corner = cx_frac <= 0.30 or cx_frac >= 0.70
+        near_top = cy_frac <= 0.35
+        if in_corner and near_top and ry > 20:
+            icon_room = max(60, int(rh * 1.2))
+            new_ry = max(2, ry - icon_room)
+            new_rh = rh + (ry - new_ry)
+            final_rects.append((rx, new_ry, rw, new_rh))
+        else:
+            final_rects.append((rx, ry, rw, rh))
+    rects = final_rects
+
     # Find a clean clone-patch source inside the same static bar for each rect
     items = []
     for rx, ry, rw, rh in rects:
@@ -974,13 +990,13 @@ def parse_time_input(raw):
 
 def build_range_clips(range_start, range_end, clip_len):
     """Split [range_start, range_end] seconds into equal consecutive clips.
-    Each clip <= clip_len (and <= 120s); a short tail is merged by distributing
+    Each clip <= clip_len (and <= 180s); a short tail is merged by distributing
     duration evenly so the whole range is covered without tiny leftover clips.
     """
     span = range_end - range_start
     if span < 1.0:
         raise Exception("Range kam se kam 1 second ki honi chahiye.")
-    clip_len = max(8.0, min(120.0, float(clip_len)))
+    clip_len = max(8.0, min(float(MAX_CLIP_SEC), float(clip_len)))
     count = max(1, int(math.ceil(span / clip_len)))
     if count > MAX_RANGE_CLIPS:
         raise Exception(
@@ -1187,6 +1203,17 @@ def run_ffmpeg_reel(input_path, output_path, start, clip_duration, title=None, a
             raise Exception(f"FFmpeg error: {proc.stderr[-400:]}")
         if not os.path.exists(tmp_out) or os.path.getsize(tmp_out) < MIN_VALID_BYTES:
             raise Exception("FFmpeg output file valid nahi bana")
+
+        # Verify actual rendered duration matches requested (catch 1s bugs early)
+        actual_dur = get_video_duration(tmp_out)
+        expected = max(0.1, float(clip_duration))
+        if actual_dur > 0 and expected >= 3.0 and actual_dur < expected * 0.5:
+            os.remove(tmp_out)
+            raise Exception(
+                f"Render duration mismatch: request {expected:.1f}s, actual {actual_dur:.2f}s — "
+                f"source video seek/duration issue, retry with original file"
+            )
+
         os.replace(tmp_out, output_path)
         return output_path
     except Exception:

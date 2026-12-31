@@ -124,10 +124,10 @@ class RangeClipTests(unittest.TestCase):
         self.assertEqual(len(clips), 3)
         self.assertAlmostEqual(sum(d for _, d in clips), 170.0, delta=0.05)
 
-    def test_max_120s_clip(self):
+    def test_max_180s_clip(self):
         clips = app.build_range_clips(0, 300, 999)
-        self.assertEqual(len(clips), 3)
-        self.assertTrue(all(d <= 120.0 for _, d in clips))
+        self.assertEqual(len(clips), 2)
+        self.assertTrue(all(d <= 180.0 for _, d in clips))
 
     def test_min_8s_clip(self):
         clips = app.build_range_clips(0, 40, 1)  # clamped to 8s -> 5 reels
@@ -545,7 +545,7 @@ class PwaManifestTests(unittest.TestCase):
 class LimitConstantsTests(unittest.TestCase):
     def test_limits_present(self):
         self.assertEqual(app.MAX_RANGE_CLIPS, 12)
-        self.assertEqual(app.MAX_SINGLE_SEC, 120)
+        self.assertEqual(app.MAX_SINGLE_SEC, 180)
         self.assertEqual(app.MAX_CLIPS, 5)
         self.assertEqual(app.MAX_TITLE_LEN, 80)
         self.assertEqual(app.MAX_FILE_SIZE_MB, 500)
